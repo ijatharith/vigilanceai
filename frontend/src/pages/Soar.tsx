@@ -1,111 +1,111 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Icon } from "../components/icons";
 import { CaseLink } from "../components/investigation";
-import { AssessmentBadge, Badge, EmptyState, ErrorState, LoadingRows, Notice, PageHeader, Panel, ReviewBadge, SourceTag } from "../components/ui";
-import { formatRelative } from "../lib/format";
-import type { Recommendation } from "../lib/types";
+import { AssessmentBadge, Badge, Button, EmptyState, ErrorState, LoadingRows, Notice, PageHeader, Panel, ReviewBadge, Select, SourceTag, TextInput } from "../components/ui";
+import { ApiError, post } from "../lib/api";
+import { useApp } from "../lib/appContext";
+import { formatDateTime, formatRelative, humanize } from "../lib/format";
+import type { Recommendation, ResponseRequest } from "../lib/types";
 import { useApi } from "../lib/useApi";
 
-// From the dashboard design brief. Shown as planned only: no playbook exists yet.
-const PLANNED_PLAYBOOKS = [
-  { name: "SSH Brute Force Response", desc: "Block source IP at the perimeter after analyst approval." },
-  { name: "Suspicious Login Investigation", desc: "Collect session context and notify the account owner." },
-  { name: "Malware Detection Response", desc: "Isolate the host and quarantine the file hash." },
-  { name: "File Integrity Alert Triage", desc: "Compare the change against the approved change log." },
+type Action = ResponseRequest["action_type"];
+const ACTIONS: { value: Action; label: string; target: string }[] = [
+  { value: "document_finding", label: "Document finding", target: "Case or note reference" },
+  { value: "isolate_endpoint", label: "Isolate endpoint", target: "Wazuh agent ID" },
+  { value: "block_ip", label: "Block IP address", target: "IPv4 or IPv6 address" },
+  { value: "disable_user", label: "Disable user", target: "User name" },
+  { value: "collect_forensics", label: "Collect forensic data", target: "Wazuh agent ID" },
 ];
 
 export default function Soar() {
+  const { notify } = useApp();
   const recs = useApi<Recommendation[]>("/ai/recommendations?limit=30");
+  const requests = useApi<ResponseRequest[]>("/soar/requests?limit=100");
+  const [caseId, setCaseId] = useState("");
+  const [action, setAction] = useState<Action>("document_finding");
+  const [target, setTarget] = useState("");
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
 
+  const pending = (requests.data ?? []).filter((item) => item.status === "pending_approval");
+  const history = (requests.data ?? []).filter((item) => item.status !== "pending_approval");
   const grouped = useMemo(() => {
-    const m = new Map<string, Recommendation[]>();
-    for (const r of recs.data ?? []) m.set(r.case_id, [...(m.get(r.case_id) ?? []), r]);
-    return [...m.entries()];
+    const result = new Map<string, Recommendation[]>();
+    for (const item of recs.data ?? []) result.set(item.case_id, [...(result.get(item.case_id) ?? []), item]);
+    return [...result.entries()];
   }, [recs.data]);
+
+  const create = async () => {
+    setBusy("create");
+    try {
+      await post("/soar/requests", { case_id: caseId, action_type: action, target, reason });
+      notify({ tone: "ok", title: "Approval requested", body: "The action is waiting for a human decision. Nothing has run." });
+      setTarget("");
+      setReason("");
+      requests.reload();
+    } catch (error) {
+      const err = error as ApiError;
+      notify({ tone: "fail", title: "Request was not created", body: `${err.message} (${err.code})` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const decide = async (requestId: string, decision: "approve" | "reject") => {
+    setBusy(`${requestId}:${decision}`);
+    try {
+      await post(`/soar/requests/${requestId}/decision`, { decision, note: "Decision recorded in the Vigilance website." });
+      notify({ tone: decision === "approve" ? "ok" : "info", title: decision === "approve" ? "Approved and dispatched" : "Request rejected", body: decision === "approve" ? "n8n received the allowlisted request. Check execution history for the result." : "No action was executed." });
+      requests.reload();
+    } catch (error) {
+      const err = error as ApiError;
+      notify({ tone: "fail", title: "Decision failed", body: `${err.message} (${err.code})` });
+    } finally {
+      setBusy(null);
+    }
+  };
 
   return (
     <>
-      <PageHeader
-        title="SOAR Automation"
-        subtitle="Response recommendations, approvals and execution history. Every impactful action must be approved by a human before it runs."
-        tags={<SourceTag kind="planned">Phase 5 · n8n not connected</SourceTag>}
-      />
+      <PageHeader title="Response automation" subtitle="Turn a reviewed recommendation into an approval request, then track exactly what n8n did." tags={<SourceTag kind="live">Approval-gated n8n workflow</SourceTag>} />
+      <Notice tone="warn" title="Dry-run safety is enabled by default">Approval proves the workflow and audit path, but endpoint-changing adapters remain blocked while <span className="font-mono">N8N_DRY_RUN=true</span>. AI agents cannot call this workflow directly.</Notice>
 
-      <Notice tone="warn" title="Response execution is not connected">
-        The n8n / SOAR integration is planned for Phase 5, so nothing on this page executes an action. The VIGIL agents are read-only and every report states
-        <span className="font-mono"> response_executed: false</span>. Recommendations below are suggestions for an analyst.
-      </Notice>
-
-      <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(300px,1fr)]">
-        <Panel
-          title="Recommendations from investigations"
-          description="Next steps proposed by completed VIGIL investigations, grouped by case. Review a case before acting on any of them."
-          aside={recs.data ? <SourceTag kind="live">Live</SourceTag> : undefined}
-        >
-          {recs.error ? (
-            <ErrorState error={recs.error} onRetry={recs.reload} />
-          ) : !recs.settled ? (
-            <LoadingRows rows={5} />
-          ) : grouped.length ? (
-            <ul className="m-0 flex list-none flex-col gap-3 p-0">
-              {grouped.map(([caseId, items]) => (
-                <li key={caseId} className="flex flex-col gap-2.5 rounded-lg border border-line p-3.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <CaseLink caseId={caseId} />
-                    <span className="min-w-0 flex-1 truncate text-[13px] text-muted">{items[0].alert_summary ?? "Manual alert"}</span>
-                    <AssessmentBadge value={items[0].security_assessment} />
-                    <ReviewBadge value={items[0].review_decision} />
-                  </div>
-                  <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
-                    {items.map((r) => (
-                      <li key={r.id} className="flex flex-wrap items-start gap-2 text-[13px]">
-                        <span className="pt-0.5 text-subtle" aria-hidden="true">→</span>
-                        <span className="min-w-0 flex-1">{r.recommendation}</span>
-                        <Badge tone="warn">{r.response_executed ? "Executed" : "Recommended · not executed"}</Badge>
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="flex items-center justify-between gap-2 text-xs text-subtle">
-                    <span>Case opened {formatRelative(items[0].case_created_at)}</span>
-                    <Link to={`/incidents/${caseId}`} className="text-accent no-underline hover:underline">
-                      Review case →
-                    </Link>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <EmptyState title="No recommendations yet" icon={<Icon.Bolt size={22} />}>
-              Recommendations appear when an investigation completes.
-              {Number(recs.meta.reports_unavailable ?? 0) > 0 && ` ${recs.meta.reports_unavailable} report(s) could not be loaded from the agents service.`}
-            </EmptyState>
-          )}
-        </Panel>
-
+      <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(320px,1fr)]">
         <div className="flex flex-col gap-5">
-          <Panel title="Pending approvals" aside={<SourceTag kind="planned">Planned</SourceTag>}>
-            <EmptyState title="No approval requests" icon={<Icon.Lock size={22} />}>
-              The approval gate (<span className="font-mono">/response/&#123;id&#125;/request-approval</span> and <span className="font-mono">/approve</span>) is not built yet. When it is, each request will show the
-              incident, action, target, reason, evidence, impact and requester before Approve or Reject.
-            </EmptyState>
-          </Panel>
-          <Panel title="Execution history" aside={<SourceTag kind="planned">Planned</SourceTag>}>
-            <EmptyState title="No executions" icon={<Icon.Clock size={22} />}>
-              No response has ever been executed by Vigilance.
-            </EmptyState>
-          </Panel>
-          <Panel title="Playbook library" aside={<SourceTag kind="planned">Planned · not implemented</SourceTag>}>
-            <ul className="m-0 flex list-none flex-col gap-2 p-0">
-              {PLANNED_PLAYBOOKS.map((p) => (
-                <li key={p.name} className="flex flex-col gap-0.5 rounded-lg border border-dashed border-line p-3 opacity-80">
-                  <span className="text-[13px] font-medium">{p.name}</span>
-                  <span className="text-xs text-muted">{p.desc}</span>
+          <Panel title="Pending approvals" description="Review the case, target, reason and effect before deciding." aside={<Badge tone={pending.length ? "warn" : "ok"}>{pending.length} waiting</Badge>}>
+            {requests.error ? <ErrorState error={requests.error} onRetry={requests.reload} /> : !requests.settled ? <LoadingRows rows={4} /> : pending.length ? (
+              <ul className="m-0 flex list-none flex-col gap-3 p-0">{pending.map((item) => (
+                <li key={item.request_id} className="flex flex-col gap-3 rounded-lg border border-line p-4">
+                  <div className="flex flex-wrap items-center gap-2"><CaseLink caseId={item.case_id} /><Badge tone="warn">{humanize(item.action_type)}</Badge>{item.dry_run && <Badge>Dry run</Badge>}<span className="ml-auto text-xs text-subtle">{formatRelative(item.created_at)}</span></div>
+                  <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]"><span className="text-muted">Target</span><span className="font-mono">{item.target}</span><span className="text-muted">Reason</span><span>{item.reason}</span></div>
+                  <div className="flex flex-wrap gap-2"><Button size="sm" variant="primary" loading={busy === `${item.request_id}:approve`} disabled={!!busy} onClick={() => decide(item.request_id, "approve")} icon={<Icon.Check size={14} />}>Approve</Button><Button size="sm" variant="danger" loading={busy === `${item.request_id}:reject`} disabled={!!busy} onClick={() => decide(item.request_id, "reject")}>Reject</Button><Link to={`/incidents/${item.case_id}`} className="self-center text-xs text-accent no-underline hover:underline">Open case first</Link></div>
                 </li>
-              ))}
-            </ul>
+              ))}</ul>
+            ) : <EmptyState title="No requests need a decision" icon={<Icon.Check size={22} />}>Create a request from a reviewed recommendation when action is needed.</EmptyState>}
+          </Panel>
+
+          <Panel title="Execution history" description="Every decision and callback is stored in PostgreSQL and the audit log.">
+            {!requests.settled ? <LoadingRows rows={4} /> : history.length ? <ul className="m-0 flex list-none flex-col gap-2 p-0">{history.map((item) => (
+              <li key={item.request_id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-3 text-[13px]"><Badge tone={item.status === "failed" || item.status === "rejected" ? "fail" : item.status === "dry_run_completed" || item.status === "succeeded" ? "ok" : "info"}>{humanize(item.status)}</Badge><span className="font-medium">{humanize(item.action_type)}</span><span className="font-mono text-muted">{item.target}</span><CaseLink caseId={item.case_id} /><span className="ml-auto text-xs text-subtle">{formatDateTime(item.completed_at ?? item.decided_at ?? item.created_at)}</span>{Object.keys(item.result).length > 0 && <details className="basis-full text-xs text-muted"><summary className="cursor-pointer">Execution details</summary><pre className="overflow-auto whitespace-pre-wrap">{JSON.stringify(item.result, null, 2)}</pre></details>}</li>
+            ))}</ul> : <EmptyState title="No decisions yet">Approved, rejected and completed requests appear here.</EmptyState>}
+          </Panel>
+
+          <Panel title="Investigation recommendations" description="These are AI suggestions, not response requests.">
+            {recs.error ? <ErrorState error={recs.error} onRetry={recs.reload} /> : !recs.settled ? <LoadingRows rows={4} /> : grouped.length ? <ul className="m-0 flex list-none flex-col gap-3 p-0">{grouped.map(([id, items]) => (
+              <li key={id} className="rounded-lg border border-line p-3"><div className="mb-2 flex flex-wrap items-center gap-2"><CaseLink caseId={id} /><AssessmentBadge value={items[0].security_assessment} /><ReviewBadge value={items[0].review_decision} /></div><ul className="m-0 pl-5 text-[13px]">{items.map((item) => <li key={item.id}>{item.recommendation}</li>)}</ul></li>
+            ))}</ul> : <EmptyState title="No recommendations yet">They appear after an AI investigation completes.</EmptyState>}
           </Panel>
         </div>
+
+        <Panel title="Create approval request" description="Use the exact target from the reviewed case evidence.">
+          <TextInput label="Case ID" value={caseId} onChange={(event) => setCaseId(event.target.value)} placeholder="case-0123456789ab" />
+          <Select label="Action" value={action} onChange={setAction} options={ACTIONS.map((item) => ({ value: item.value, label: item.label }))} />
+          <TextInput label={ACTIONS.find((item) => item.value === action)?.target ?? "Target"} value={target} onChange={(event) => setTarget(event.target.value)} />
+          <label className="flex flex-col gap-1 text-xs text-muted">Reason and expected outcome<textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={5} maxLength={1000} className="rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg" placeholder="Explain the evidence and why this action is appropriate." /></label>
+          <Button variant="primary" loading={busy === "create"} disabled={!!busy || !/^case-[0-9a-f]{12}$/.test(caseId) || !target.trim() || reason.trim().length < 10} onClick={create}>Request approval</Button>
+          <p className="m-0 text-xs text-subtle">Creating a request does not execute it. Another explicit approval step is always required.</p>
+        </Panel>
       </div>
     </>
   );

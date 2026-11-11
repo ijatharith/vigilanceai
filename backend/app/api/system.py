@@ -12,6 +12,7 @@ import time
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
 
+import httpx
 from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import text
@@ -19,7 +20,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.database.connection import DATABASE_URL, engine, get_db
+from app.database.connection import DATABASE_URL, DATABASE_URL_CONFIGURED, engine, get_db
 from app.database.models import AuditEvent
 from app.integrations.indexer import indexer
 from app.integrations.vigil_agents import AgentsServiceError, vigil_agents
@@ -28,7 +29,7 @@ from app.integrations.wazuh import wazuh
 router = APIRouter()
 
 CHECK_TIMEOUT = 6.0
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 
 
 async def _probe(name: str, fn: Callable[[], Awaitable[dict]], configured: bool) -> dict[str, Any]:
@@ -73,13 +74,23 @@ async def _agents() -> dict:
     return await vigil_agents.health()
 
 
+async def _n8n() -> dict:
+    parsed = urlparse(settings.N8N_WEBHOOK_URL)
+    url = f"{parsed.scheme}://{parsed.netloc}/healthz"
+    async with httpx.AsyncClient(timeout=CHECK_TIMEOUT, follow_redirects=False) as client:
+        response = await client.get(url)
+        response.raise_for_status()
+    return {"status": "ready", "dry_run": settings.N8N_DRY_RUN}
+
+
 @router.get("/health")
 async def system_health():
     checks = await asyncio.gather(
-        _probe("database", _database, bool(DATABASE_URL)),
+        _probe("database", _database, DATABASE_URL_CONFIGURED),
         _probe("wazuh_manager", _manager, bool(settings.wazuh_url and settings.WAZUH_USERNAME and settings.WAZUH_PASSWORD)),
         _probe("wazuh_indexer", indexer.ping, indexer.configured),
         _probe("vigil_agents", _agents, bool(settings.VIGIL_AGENTS_URL and settings.VIGIL_AGENTS_TOKEN)),
+        _probe("n8n", _n8n, bool(settings.N8N_WEBHOOK_URL and settings.N8N_WEBHOOK_TOKEN and settings.N8N_CALLBACK_TOKEN)),
     )
     connected = sum(1 for c in checks if c["status"] == "connected")
     overall = "healthy" if connected == len(checks) else "degraded" if connected else "down"
@@ -104,7 +115,7 @@ def _host(url: str) -> str | None:
 def integration_settings():
     """Non-secret configuration summary. Secrets are reported only as configured/missing."""
     db_url = None
-    if DATABASE_URL:
+    if DATABASE_URL_CONFIGURED:
         try:
             url = make_url(DATABASE_URL)
             db_url = f"{url.drivername}://{url.host or 'localhost'}{':' + str(url.port) if url.port else ''}/{url.database or ''}"
@@ -130,7 +141,11 @@ def integration_settings():
                 "token_configured": bool(settings.VIGIL_AGENTS_TOKEN),
             },
             "database": {"url": db_url},
-            "soar": {"n8n_configured": False, "note": "n8n / SOAR integration is planned for Phase 5."},
+            "soar": {
+                "n8n_configured": bool(settings.N8N_WEBHOOK_URL and settings.N8N_WEBHOOK_TOKEN and settings.N8N_CALLBACK_TOKEN),
+                "dry_run": settings.N8N_DRY_RUN,
+                "note": "n8n is connected through an approval-gated response workflow." if settings.N8N_WEBHOOK_URL else "n8n is not configured.",
+            },
             "auth": {"enabled": False, "note": "No authentication yet. Run on localhost only."},
             "version": APP_VERSION,
         },

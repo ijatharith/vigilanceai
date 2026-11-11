@@ -1,0 +1,305 @@
+name: vigilance
+
+x-agents-environment: &agents-environment
+  VIGIL_DATABASE_URL: postgresql+psycopg://vigilance:${POSTGRES_PASSWORD:?copy .env.example to .env}@postgres:5432/vigilance
+  VIGIL_API_TOKEN: ${VIGIL_AGENTS_TOKEN:?set VIGIL_AGENTS_TOKEN}
+  VIGIL_CONNECTOR_MODE: wazuh
+  VIGIL_FIXTURE_DIR: /app/fixtures
+  VIGIL_ANALYSIS_DIR: /app/fixtures/safe_samples
+  VIGIL_WAZUH_INDEXER_URL: https://wazuh.indexer:9200
+  VIGIL_WAZUH_INDEXER_USERNAME: admin
+  VIGIL_WAZUH_INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD:-SecretPassword}
+  VIGIL_WAZUH_CA_BUNDLE: /etc/vigil/wazuh-certs/root-ca.pem
+  VIGIL_WAZUH_MANAGER_URL: https://wazuh.manager:55000
+  VIGIL_WAZUH_MANAGER_USERNAME: wazuh-wui
+  VIGIL_WAZUH_MANAGER_PASSWORD: ${WAZUH_API_PASSWORD:-MyS3cr37P450r.*-}
+  VIGIL_NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+  VIGIL_DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+  VIGIL_OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  VIGIL_OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+  VIGIL_VIRUSTOTAL_API_KEY: ${VIRUSTOTAL_API_KEY:-}
+
+services:
+  postgres:
+    image: postgres:17.6-alpine3.22
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: vigilance
+      POSTGRES_USER: vigilance
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/10-create-n8n.sql:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vigilance -d vigilance"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [vigilance]
+
+  backend:
+    build:
+      context: ./backend
+      target: runtime
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://vigilance:${POSTGRES_PASSWORD}@postgres:5432/vigilance
+      FRONTEND_ORIGIN: http://localhost:8080
+      WAZUH_API_URL: https://wazuh.manager:55000
+      WAZUH_API_USERNAME: wazuh-wui
+      WAZUH_API_PASSWORD: ${WAZUH_API_PASSWORD:-MyS3cr37P450r.*-}
+      WAZUH_VERIFY_SSL: "false"
+      WAZUH_INDEXER_URL: https://wazuh.indexer:9200
+      WAZUH_INDEXER_USERNAME: admin
+      WAZUH_INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD:-SecretPassword}
+      WAZUH_INDEXER_VERIFY_SSL: "false"
+      VIGIL_AGENTS_URL: http://agents-api:8100
+      VIGIL_AGENTS_TOKEN: ${VIGIL_AGENTS_TOKEN}
+      N8N_WEBHOOK_URL: http://n8n:5678/webhook/vigilance-response
+      N8N_WEBHOOK_TOKEN: ${N8N_WEBHOOK_TOKEN}
+      N8N_CALLBACK_TOKEN: ${N8N_CALLBACK_TOKEN}
+      N8N_DRY_RUN: ${N8N_DRY_RUN:-true}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      agents-api:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks: [vigilance]
+
+  agents-api:
+    build:
+      context: ./agents/vigil-agents
+      target: runtime
+    restart: unless-stopped
+    environment: *agents-environment
+    command: ["uvicorn", "vigil.api.app:app", "--host", "0.0.0.0", "--port", "8100", "--no-server-header"]
+    volumes:
+      - agents-cache:/var/lib/vigil
+      - wazuh-certs:/etc/vigil/wazuh-certs:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      wazuh-certs:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8100:8100"
+    networks: [vigilance]
+
+  agents-worker:
+    build:
+      context: ./agents/vigil-agents
+      target: runtime
+    restart: unless-stopped
+    environment: *agents-environment
+    command: ["python", "-m", "vigil.workers.investigation_worker"]
+    volumes:
+      - agents-cache:/var/lib/vigil
+      - wazuh-certs:/etc/vigil/wazuh-certs:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      agents-api:
+        condition: service_healthy
+      wazuh-certs:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import os; from sqlalchemy import create_engine, text;
+          engine=create_engine(os.environ['VIGIL_DATABASE_URL']);
+          connection=engine.connect(); connection.execute(text('SELECT 1'));
+          connection.close()"
+      interval: 30s
+      timeout: 10s
+      start_period: 10s
+      retries: 3
+    networks: [vigilance]
+
+  frontend:
+    build:
+      context: ./frontend
+      target: runtime
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks: [vigilance]
+
+  n8n:
+    image: n8nio/n8n:2.46.7
+    restart: unless-stopped
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - >-
+        n8n import:workflow --input=/workflows/vigilance-response.json || true;
+        n8n update:workflow --id=vigilance-response-v1 --active=true || true;
+        exec n8n start
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: vigilance
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      N8N_HOST: localhost
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      N8N_SECURE_COOKIE: "false"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_RUNNERS_ENABLED: "true"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      N8N_WEBHOOK_TOKEN: ${N8N_WEBHOOK_TOKEN}
+      N8N_CALLBACK_TOKEN: ${N8N_CALLBACK_TOKEN}
+    volumes:
+      - n8n-data:/home/node/.n8n
+      - ./infra/n8n/workflows:/workflows:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5678:5678"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+    networks: [vigilance]
+
+  wazuh-certs:
+    image: wazuh/wazuh-certs-generator:0.0.5
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        if [ -f /certificates/root-ca.pem ]; then
+          echo 'Wazuh certificates already exist; keeping the existing certificate set.';
+        else
+          /entrypoint.sh || exit $$?;
+        fi;
+        chmod 0555 /certificates;
+        chmod 0444 /certificates/root-ca.pem /certificates/root-ca-manager.pem
+    environment:
+      CERT_TOOL_VERSION: "4.14"
+      CERT_TOOL_REPOSITORY: prod
+    volumes:
+      - wazuh-certs:/certificates
+      - ./infra/wazuh/certs.yml:/config/certs.yml:ro
+    networks: [vigilance]
+
+  wazuh.manager:
+    image: wazuh/wazuh-manager:4.14.10
+    hostname: wazuh.manager
+    restart: unless-stopped
+    environment:
+      INDEXER_URL: https://wazuh.indexer:9200
+      INDEXER_USERNAME: admin
+      INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD:-SecretPassword}
+      FILEBEAT_SSL_VERIFICATION_MODE: full
+      SSL_CERTIFICATE_AUTHORITIES: /etc/ssl/wazuh/root-ca.pem
+      SSL_CERTIFICATE: /etc/ssl/wazuh/wazuh.manager.pem
+      SSL_KEY: /etc/ssl/wazuh/wazuh.manager-key.pem
+      API_USERNAME: wazuh-wui
+      API_PASSWORD: ${WAZUH_API_PASSWORD:-MyS3cr37P450r.*-}
+    ulimits:
+      memlock: {soft: -1, hard: -1}
+      nofile: {soft: 655360, hard: 655360}
+    volumes:
+      - wazuh-api-configuration:/var/ossec/api/configuration
+      - wazuh-etc:/var/ossec/etc
+      - wazuh-logs:/var/ossec/logs
+      - wazuh-queue:/var/ossec/queue
+      - wazuh-integrations:/var/ossec/integrations
+      - wazuh-active-response:/var/ossec/active-response/bin
+      - filebeat-etc:/etc/filebeat
+      - filebeat-data:/var/lib/filebeat
+      - wazuh-certs:/etc/ssl/wazuh:ro
+    depends_on:
+      wazuh-certs:
+        condition: service_completed_successfully
+      wazuh.indexer:
+        condition: service_started
+    ports:
+      - "1514:1514"
+      - "1515:1515"
+      - "514:514/udp"
+      # Windows commonly reserves 54977-55176 for Hyper-V/WSL services.
+      - "127.0.0.1:55200:55000"
+    networks: [vigilance]
+
+  wazuh.indexer:
+    image: wazuh/wazuh-indexer:4.14.10
+    hostname: wazuh.indexer
+    restart: unless-stopped
+    environment:
+      OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+    ulimits:
+      memlock: {soft: -1, hard: -1}
+      nofile: {soft: 65536, hard: 65536}
+    volumes:
+      - wazuh-indexer-data:/var/lib/wazuh-indexer
+      - wazuh-certs:/usr/share/wazuh-indexer/config/certs:ro
+      - ./infra/wazuh/wazuh.indexer.yml:/usr/share/wazuh-indexer/config/opensearch.yml:ro
+      - ./infra/wazuh/internal_users.yml:/usr/share/wazuh-indexer/config/opensearch-security/internal_users.yml:ro
+    depends_on:
+      wazuh-certs:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:9200:9200"
+    networks: [vigilance]
+
+  wazuh.dashboard:
+    image: wazuh/wazuh-dashboard:4.14.10
+    hostname: wazuh.dashboard
+    restart: unless-stopped
+    environment:
+      INDEXER_USERNAME: admin
+      INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD:-SecretPassword}
+      WAZUH_API_URL: https://wazuh.manager
+      DASHBOARD_USERNAME: kibanaserver
+      DASHBOARD_PASSWORD: kibanaserver
+      API_USERNAME: wazuh-wui
+      API_PASSWORD: ${WAZUH_API_PASSWORD:-MyS3cr37P450r.*-}
+    volumes:
+      - wazuh-certs:/usr/share/wazuh-dashboard/certs:ro
+      - ./infra/wazuh/opensearch_dashboards.yml:/usr/share/wazuh-dashboard/config/opensearch_dashboards.yml:ro
+      - ./infra/wazuh/wazuh.yml:/usr/share/wazuh-dashboard/data/wazuh/config/wazuh.yml:ro
+      - wazuh-dashboard-config:/usr/share/wazuh-dashboard/data/wazuh/config
+    depends_on:
+      wazuh.indexer:
+        condition: service_started
+      wazuh.manager:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8443:5601"
+    networks: [vigilance]
+
+networks:
+  vigilance:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  agents-cache:
+  n8n-data:
+  wazuh-certs:
+  wazuh-api-configuration:
+  wazuh-etc:
+  wazuh-logs:
+  wazuh-queue:
+  wazuh-integrations:
+  wazuh-active-response:
+  filebeat-etc:
+  filebeat-data:
+  wazuh-indexer-data:
+  wazuh-dashboard-config:

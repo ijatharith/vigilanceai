@@ -43,6 +43,17 @@ class Settings:
     VIGIL_AGENTS_URL: str = os.getenv("VIGIL_AGENTS_URL", "http://127.0.0.1:8100")
     VIGIL_AGENTS_TOKEN: str = os.getenv("VIGIL_AGENTS_TOKEN", "")
 
+    # n8n is a response executor only. The backend remains the policy,
+    # approval, idempotency and audit authority.
+    N8N_WEBHOOK_URL: str = os.getenv("N8N_WEBHOOK_URL", "")
+    N8N_WEBHOOK_TOKEN: str = os.getenv("N8N_WEBHOOK_TOKEN", "")
+    N8N_CALLBACK_TOKEN: str = os.getenv("N8N_CALLBACK_TOKEN", "")
+    N8N_DRY_RUN: bool = os.getenv("N8N_DRY_RUN", "true").lower() in (
+        "true",
+        "1",
+        "yes",
+    )
+
     @property
     def wazuh_url(self) -> str:
         if self.WAZUH_API_URL:
@@ -64,4 +75,4 @@ WAZUH_INDEXER_URL = settings.WAZUH_INDEXER_URL
 WAZUH_INDEXER_USERNAME = settings.WAZUH_INDEXER_USERNAME
 WAZUH_INDEXER_PASSWORD = settings.WAZUH_INDEXER_PASSWORD
 WAZUH_INDEXER_VERIFY_SSL = settings.WAZUH_INDEXER_VERIFY_SSL
-
+

@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { humanize, formatDateTime } from "../lib/format";
 import type { AgentResult, CaseReport, CaseRow, InvestigationStatus, ObservedFact } from "../lib/types";
@@ -21,7 +21,9 @@ export function useInvestigation(caseId: string | null) {
   const s = status.data?.case_id === caseId ? status.data : undefined;
   const jobEnded = !!s?.job && JOB_TERMINAL.has(s.job.status);
   const finished = !!s && (s.report_ready || jobEnded);
-  if (finished && !done) setDoneFor(caseId);
+  useEffect(() => {
+    if (finished && !done) setDoneFor(caseId);
+  }, [caseId, done, finished]);
   const report = useApi<CaseReport>(caseId && s?.report_ready ? `/ai/investigations/${caseId}/report` : null);
   const meta = status.meta.case as CaseRow | null | undefined;
   const caseRow = meta && meta.case_id === caseId ? meta : null;

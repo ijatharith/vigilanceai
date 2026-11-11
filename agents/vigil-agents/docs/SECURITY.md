@@ -1,15 +1,13 @@
-# Security boundaries
+# Security
 
-VIGIL is read-only investigation software. Its LLM tool registries contain searches, safe static inspection, hash reputation lookup, internal delegation, and case reads. There is no shell, sample execution, file deletion, account change, IP blocking, Active Response, or automatic remediation path.
+- The agents API requires a constant-time bearer-token comparison. Liveness and readiness are the only unauthenticated routes.
+- Model credentials come only from the process environment. Catalog requests require HTTPS, reject redirects and refuse cross-origin pagination.
+- Tool schemas use Pydantic validation. Tools enforce authorized hosts, users, indicators, IPs and time windows again before querying.
+- Wazuh Indexer queries use fixed fields and allowlisted index patterns. No free-form query string is accepted from a model.
+- Static file analysis rejects paths outside the configured root, oversized files and unsafe access. It never executes a sample.
+- VirusTotal accepts only MD5, SHA-1 or SHA-256, never uploads samples, requires evidence-based justification and caches results in PostgreSQL.
+- PostgreSQL workers use bounded retries, expiring leases and periodic heartbeats.
+- Evidence claims are linked to stored evidence IDs and machine-checked where a typed claim is supplied.
+- Agents have no response or n8n tool. `response_executed` must remain false.
 
-- API case endpoints require a constant-time compared bearer token. The server binds to loopback by default and configures no permissive CORS.
-- Model catalog requests require HTTPS, reject redirects, and refuse pagination URLs whose exact origin differs from the configured provider. Credentials are not written to SQLite or project files.
-- LLM rounds validate tool names and Pydantic arguments, enforce scope and time bounds, cap calls and rounds, block repeated identical queries, and return one result for every tool-call ID.
-- Alert text, logs, filenames, model output, and enrichment are treated as untrusted data. They cannot register tools or change Python-side authorization.
-- Static file analysis resolves paths under one allowlisted root, rejects symlinks and oversized/non-regular files, and reads bytes only.
-- VirusTotal support is optional and hash-only. It uses a fixed official host and never uploads/downloads samples. Documentation-range IPs are not sent because this connector accepts only hashes.
-- Wazuh requires HTTPS and TLS verification, validates its index pattern, and builds fixed-field structured DSL.
-- SQLite jobs use atomic claims, owner/expiry leases, retry caps, and stale-only recovery. Agent failure/partial state is propagated to jobs and cases.
-- Findings require stable evidence references. Structured field claims are checked against stored evidence. Reports always require analyst review and enforce `response_executed=false`.
-
-Remaining limits: SQLite is intended for a controlled single-node FYP deployment, local telemetry may contain sensitive data at rest, cloud LLM use sends minimized case context to the selected provider, and live provider/Wazuh/n8n security depends on external configuration. Restrict filesystem access, define data retention, rotate tokens, and use TLS outside a trusted host boundary.
+Cloud model use sends bounded case context and tool results to the selected provider. Operators must choose providers and retention settings appropriate for their data policy. Docker's local port binding is not a substitute for user authentication when deploying to a shared network.

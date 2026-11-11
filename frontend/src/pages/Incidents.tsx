@@ -35,25 +35,25 @@ const ORIGIN: Record<CaseRow["origin"], string> = {
 export default function Incidents() {
   const navigate = useNavigate();
   const [filter, setFilter] = useState<Filter>("all");
-  const anyActive = (rows?: CaseRow[]) => rows?.some((r) => !TERMINAL.has(r.status));
+  const anyActive = (rows?: CaseRow[]) => rows?.some((r) => !["resolved", "closed"].includes(r.lifecycle_status));
   const cases = useApi<CaseRow[]>("/ai/investigations?limit=200", { interval: 10_000 });
   const rows = cases.data ?? [];
 
   const counts = useMemo(
     () => ({
       all: rows.length,
-      active: rows.filter((r) => !TERMINAL.has(r.status)).length,
-      review: rows.filter((r) => (r.status === "completed" || r.status === "partial") && !r.review_decision).length,
-      reviewed: rows.filter((r) => r.review_decision).length,
+      active: rows.filter((r) => !["resolved", "closed"].includes(r.lifecycle_status)).length,
+      review: rows.filter((r) => r.lifecycle_status === "awaiting_review").length,
+      reviewed: rows.filter((r) => ["resolved", "closed"].includes(r.lifecycle_status)).length,
       failed: rows.filter((r) => r.status === "failed" || r.status === "cancelled").length,
     }),
     [rows],
   );
 
   const shown = rows.filter((r) => {
-    if (filter === "active") return !TERMINAL.has(r.status);
-    if (filter === "review") return (r.status === "completed" || r.status === "partial") && !r.review_decision;
-    if (filter === "reviewed") return !!r.review_decision;
+    if (filter === "active") return !["resolved", "closed"].includes(r.lifecycle_status);
+    if (filter === "review") return r.lifecycle_status === "awaiting_review";
+    if (filter === "reviewed") return ["resolved", "closed"].includes(r.lifecycle_status);
     if (filter === "failed") return r.status === "failed" || r.status === "cancelled";
     return true;
   });
@@ -83,7 +83,7 @@ export default function Incidents() {
             { value: "all", label: `All (${counts.all})` },
             { value: "active", label: `Running (${counts.active})` },
             { value: "review", label: `Awaiting review (${counts.review})` },
-            { value: "reviewed", label: `Reviewed (${counts.reviewed})` },
+            { value: "reviewed", label: `Resolved (${counts.reviewed})` },
             { value: "failed", label: `Failed (${counts.failed})` },
           ]}
         />
@@ -99,7 +99,7 @@ export default function Incidents() {
         ) : !cases.settled ? (
           <LoadingRows rows={6} />
         ) : shown.length ? (
-          <Table head={["Case", "Alert", "Alert severity", "Origin", "Run status", "AI assessment", "Analyst review", "Opened"]} minWidth="min-w-250">
+          <Table head={["Case", "Alert", "Alert severity", "Handling status", "AI run", "AI assessment", "Analyst review", "Opened"]} minWidth="min-w-250">
             {shown.map((c) => (
               <tr key={c.case_id} className={rowButtonClass} tabIndex={0} onClick={() => navigate(`/incidents/${c.case_id}`)} onKeyDown={(e) => e.key === "Enter" && navigate(`/incidents/${c.case_id}`)}>
                 <td className={tdClass}>
@@ -111,7 +111,8 @@ export default function Incidents() {
                 </td>
                 <td className={tdClass}>{c.alert_level !== null ? <SeverityBadge level={c.alert_level} /> : <span className="text-xs text-subtle">—</span>}</td>
                 <td className={tdClass}>
-                  <Badge>{ORIGIN[c.origin] ?? c.origin}</Badge>
+                  <Badge tone={c.lifecycle_status === "awaiting_review" ? "warn" : ["resolved", "closed"].includes(c.lifecycle_status) ? "ok" : "info"}>{c.lifecycle_status.replaceAll("_", " ")}</Badge>
+                  <span className="mt-1 block text-[11px] text-subtle">{ORIGIN[c.origin] ?? c.origin}</span>
                 </td>
                 <td className={tdClass}>
                   <RunStatusBadge status={c.status} />

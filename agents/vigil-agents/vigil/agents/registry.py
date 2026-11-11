@@ -67,8 +67,11 @@ def _connector(settings: Settings):
     )
     manager = None
     if manager_url := os.getenv("VIGIL_WAZUH_MANAGER_URL"):
-        if token := os.getenv("VIGIL_WAZUH_MANAGER_TOKEN"):
-            manager = WazuhManagerClient(manager_url, token, verify=verify)
+        token = os.getenv("VIGIL_WAZUH_MANAGER_TOKEN")
+        username = os.getenv("VIGIL_WAZUH_MANAGER_USERNAME")
+        password = os.getenv("VIGIL_WAZUH_MANAGER_PASSWORD")
+        if token or (username and password):
+            manager = WazuhManagerClient(manager_url, token, username=username, password=password, verify=verify)
     return WazuhTelemetryConnector(indexer, manager)
 
 
@@ -79,7 +82,7 @@ def build_registry(
     load_external_plugins: bool = True,
 ) -> AgentRegistry:
     settings = settings or get_settings()
-    store = store or VigilStore(settings.db_path)
+    store = store or VigilStore(settings.database_url)
     manager = ModelManager(store, settings.config_dir / "catalogs")
     intel_key = os.getenv("VIGIL_VIRUSTOTAL_API_KEY")
     deps = AgentDependencies(

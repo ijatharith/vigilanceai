@@ -1,2 +1,0 @@
-"""VIGIL command-line interface."""
-

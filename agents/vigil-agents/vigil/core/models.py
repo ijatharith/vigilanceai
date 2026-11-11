@@ -123,6 +123,7 @@ class AlertEnvelope(BaseModel):
             "description": str(raw.get("description") or rule.get("description") or native.get("full_log") or ""),
             "source_ip": ip,
             "host": hosts[0] if hosts else None,
+            "agent_id": str(agent.get("id")) if agent.get("id") is not None else raw.get("agent_id"),
             "user": str(user_value) if user_value else None,
             "sha256": indicators[0] if indicators else None,
             "file_path": raw.get("file_path"),

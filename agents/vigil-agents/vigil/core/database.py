@@ -1,13 +1,16 @@
 from __future__ import annotations
 
-import json
 import hashlib
-import sqlite3
-from contextlib import contextmanager
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 from uuid import uuid4
+
+from sqlalchemy import Column, ForeignKey, Index, Integer, MetaData, Table, Text
+from sqlalchemy import and_, create_engine, insert, or_, select, text, update
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.pool import StaticPool
 
 from vigil.core.models import AgentResult, AlertEnvelope, CaseReport, EvidenceRecord
 
@@ -21,270 +24,323 @@ class IdempotencyConflict(ValueError):
 
 
 class VigilStore:
-    """Small SQLite repository. Each operation owns its connection for worker safety."""
+    """Portable agent repository backed by PostgreSQL in production.
 
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
+    PostgreSQL data is isolated in the ``agents`` schema. SQLite remains a
+    supported test backend so the unit suite does not need external services.
+    """
+
+    def __init__(self, database: str | Path) -> None:
+        self.engine = self._engine(database)
+        self.schema = "agents" if self.engine.dialect.name == "postgresql" else None
+        self.metadata = MetaData(schema=self.schema)
+        case_fk = f"{self.schema}.cases.case_id" if self.schema else "cases.case_id"
+        run_fk = f"{self.schema}.agent_runs.run_id" if self.schema else "agent_runs.run_id"
+
+        self.cases = Table(
+            "cases", self.metadata,
+            Column("case_id", Text, primary_key=True),
+            Column("alert_id", Text, nullable=False),
+            Column("status", Text, nullable=False),
+            Column("alert_json", Text, nullable=False),
+            Column("created_at", Text, nullable=False),
+            Column("updated_at", Text, nullable=False),
+        )
+        Index("ix_agents_cases_alert_id", self.cases.c.alert_id)
+        self.agent_runs = Table(
+            "agent_runs", self.metadata,
+            Column("run_id", Text, primary_key=True),
+            Column("case_id", Text, ForeignKey(case_fk), nullable=False),
+            Column("agent_id", Text, nullable=False),
+            Column("status", Text, nullable=False),
+            Column("provider", Text, nullable=False),
+            Column("model_id", Text, nullable=False),
+            Column("result_json", Text, nullable=False),
+            Column("started_at", Text, nullable=False),
+            Column("completed_at", Text, nullable=False),
+        )
+        Index("ix_agents_runs_case_agent", self.agent_runs.c.case_id, self.agent_runs.c.agent_id)
+        self.evidence = Table(
+            "evidence", self.metadata,
+            Column("evidence_id", Text, primary_key=True),
+            Column("case_id", Text, ForeignKey(case_fk), nullable=False),
+            Column("native_event_id", Text, nullable=False),
+            Column("source_type", Text, nullable=False),
+            Column("record_json", Text, nullable=False),
+        )
+        Index("ix_agents_evidence_case", self.evidence.c.case_id)
+        self.tool_calls = Table(
+            "tool_calls", self.metadata,
+            Column("call_id", Text, primary_key=True),
+            Column("run_id", Text, ForeignKey(run_fk), nullable=False),
+            Column("agent_id", Text, nullable=False),
+            Column("tool_name", Text, nullable=False),
+            Column("status", Text, nullable=False),
+            Column("call_json", Text, nullable=False),
+        )
+        self.memories = Table(
+            "memories", self.metadata,
+            Column("id", Integer, primary_key=True, autoincrement=True),
+            Column("case_id", Text, nullable=False),
+            Column("agent_id", Text, nullable=False),
+            Column("kind", Text, nullable=False),
+            Column("content_json", Text, nullable=False),
+            Column("created_at", Text, nullable=False),
+        )
+        Index("ix_agents_memory_namespace", self.memories.c.case_id, self.memories.c.agent_id)
+        self.model_assignments = Table(
+            "model_assignments", self.metadata,
+            Column("agent_id", Text, primary_key=True),
+            Column("provider", Text, nullable=False),
+            Column("model_id", Text, nullable=False),
+            Column("updated_at", Text, nullable=False),
+        )
+        self.model_capabilities = Table(
+            "model_capabilities", self.metadata,
+            Column("provider", Text, primary_key=True),
+            Column("model_id", Text, primary_key=True),
+            Column("capability", Text, nullable=False),
+            Column("checked_at", Text, nullable=False),
+        )
+        self.delegations = Table(
+            "delegations", self.metadata,
+            Column("id", Integer, primary_key=True, autoincrement=True),
+            Column("case_id", Text, nullable=False),
+            Column("source_agent", Text, nullable=False),
+            Column("target_agent", Text, nullable=False),
+            Column("purpose", Text, nullable=False),
+            Column("status", Text, nullable=False),
+            Column("created_at", Text, nullable=False),
+        )
+        self.reports = Table(
+            "reports", self.metadata,
+            Column("case_id", Text, ForeignKey(case_fk), primary_key=True),
+            Column("report_json", Text, nullable=False),
+            Column("updated_at", Text, nullable=False),
+        )
+        self.jobs = Table(
+            "jobs", self.metadata,
+            Column("job_id", Text, primary_key=True),
+            Column("case_id", Text, ForeignKey(case_fk), nullable=False),
+            Column("status", Text, nullable=False),
+            Column("payload_json", Text, nullable=False),
+            Column("idempotency_key", Text, unique=True),
+            Column("attempts", Integer, nullable=False, default=0),
+            Column("error", Text),
+            Column("created_at", Text, nullable=False),
+            Column("updated_at", Text, nullable=False),
+            Column("payload_hash", Text, nullable=False),
+            Column("lease_owner", Text),
+            Column("lease_expires_at", Text),
+            Column("heartbeat_at", Text),
+        )
+        Index("ix_agents_jobs_status", self.jobs.c.status, self.jobs.c.created_at)
+        self.threat_intel_cache = Table(
+            "threat_intel_cache", self.metadata,
+            Column("indicator", Text, primary_key=True),
+            Column("provider", Text, primary_key=True),
+            Column("result_json", Text, nullable=False),
+            Column("expires_at", Text, nullable=False),
+            Column("updated_at", Text, nullable=False),
+        )
         self._migrate()
 
-    @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA journal_mode=WAL")
-        try:
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
+    @staticmethod
+    def _engine(database: str | Path) -> Engine:
+        if isinstance(database, Path) or "://" not in str(database):
+            path = Path(database)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            database = f"sqlite+pysqlite:///{path.as_posix()}"
+        url = str(database)
+        options: dict[str, Any] = {"pool_pre_ping": True}
+        if url.endswith(":memory:"):
+            options.update(connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        elif url.startswith("sqlite"):
+            options.update(connect_args={"check_same_thread": False})
+        return create_engine(url, **options)
 
     def _migrate(self) -> None:
-        with self.connect() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY);
-                INSERT OR IGNORE INTO schema_version(version) VALUES (1);
-                CREATE TABLE IF NOT EXISTS cases(
-                    case_id TEXT PRIMARY KEY, alert_id TEXT NOT NULL, status TEXT NOT NULL,
-                    alert_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-                );
-                DROP INDEX IF EXISTS ix_cases_alert;
-                CREATE INDEX IF NOT EXISTS ix_cases_alert_id ON cases(alert_id);
-                CREATE TABLE IF NOT EXISTS agent_runs(
-                    run_id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(case_id),
-                    agent_id TEXT NOT NULL, status TEXT NOT NULL, provider TEXT NOT NULL,
-                    model_id TEXT NOT NULL, result_json TEXT NOT NULL, started_at TEXT NOT NULL,
-                    completed_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS ix_runs_case_agent ON agent_runs(case_id, agent_id);
-                CREATE TABLE IF NOT EXISTS evidence(
-                    evidence_id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(case_id),
-                    native_event_id TEXT NOT NULL, source_type TEXT NOT NULL, record_json TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS ix_evidence_case ON evidence(case_id);
-                CREATE TABLE IF NOT EXISTS tool_calls(
-                    call_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES agent_runs(run_id),
-                    agent_id TEXT NOT NULL, tool_name TEXT NOT NULL, status TEXT NOT NULL,
-                    call_json TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS memories(
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, case_id TEXT NOT NULL,
-                    agent_id TEXT NOT NULL, kind TEXT NOT NULL, content_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS ix_memory_namespace ON memories(case_id, agent_id);
-                CREATE TABLE IF NOT EXISTS model_assignments(
-                    agent_id TEXT PRIMARY KEY, provider TEXT NOT NULL, model_id TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS model_capabilities(
-                    provider TEXT NOT NULL, model_id TEXT NOT NULL, capability TEXT NOT NULL,
-                    checked_at TEXT NOT NULL, PRIMARY KEY(provider, model_id)
-                );
-                CREATE TABLE IF NOT EXISTS delegations(
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, case_id TEXT NOT NULL,
-                    source_agent TEXT NOT NULL, target_agent TEXT NOT NULL,
-                    purpose TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS reports(
-                    case_id TEXT PRIMARY KEY REFERENCES cases(case_id), report_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS jobs(
-                    job_id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(case_id),
-                    status TEXT NOT NULL, payload_json TEXT NOT NULL,
-                    idempotency_key TEXT UNIQUE, attempts INTEGER NOT NULL DEFAULT 0,
-                    error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs(status, created_at);
-                """
-            )
-            columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(jobs)")}
-            additions = {
-                "payload_hash": "TEXT",
-                "lease_owner": "TEXT",
-                "lease_expires_at": "TEXT",
-                "heartbeat_at": "TEXT",
-            }
-            for name, kind in additions.items():
-                if name not in columns:
-                    conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {kind}")
+        if self.schema:
+            with self.engine.begin() as conn:
+                conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {self.schema}"))
+        self.metadata.create_all(self.engine)
+
+    @staticmethod
+    def _dict(row: Any) -> dict[str, Any] | None:
+        return dict(row._mapping) if row is not None else None
+
+    @staticmethod
+    def _upsert(conn: Connection, table: Table, where: Any, values: dict[str, Any]) -> None:
+        if conn.execute(select(table).where(where).limit(1)).first():
+            conn.execute(update(table).where(where).values(**values))
+        else:
+            conn.execute(insert(table).values(**values))
 
     def create_case(self, alert: AlertEnvelope, *, reuse_alert: bool = False) -> str:
-        with self.connect() as conn:
+        with self.engine.begin() as conn:
             if reuse_alert:
-                row = conn.execute("SELECT case_id FROM cases WHERE alert_id=?", (alert.alert_id,)).fetchone()
+                row = conn.execute(select(self.cases.c.case_id).where(self.cases.c.alert_id == alert.alert_id).limit(1)).first()
                 if row:
-                    return str(row["case_id"])
-            case_id = f"case-{uuid4().hex[:12]}"
-            now = _now()
-            conn.execute(
-                "INSERT INTO cases VALUES(?,?,?,?,?,?)",
-                (case_id, alert.alert_id, "queued", alert.model_dump_json(), now, now),
-            )
+                    return str(row[0])
+            case_id, now = f"case-{uuid4().hex[:12]}", _now()
+            conn.execute(insert(self.cases).values(case_id=case_id, alert_id=alert.alert_id, status="queued", alert_json=alert.model_dump_json(), created_at=now, updated_at=now))
             return case_id
 
     def ensure_case(self, case_id: str, alert: AlertEnvelope) -> None:
-        with self.connect() as conn:
-            if not conn.execute("SELECT 1 FROM cases WHERE case_id=?", (case_id,)).fetchone():
+        with self.engine.begin() as conn:
+            if not conn.execute(select(self.cases.c.case_id).where(self.cases.c.case_id == case_id)).first():
                 now = _now()
-                conn.execute("INSERT INTO cases VALUES(?,?,?,?,?,?)", (case_id, alert.alert_id, "queued", alert.model_dump_json(), now, now))
+                conn.execute(insert(self.cases).values(case_id=case_id, alert_id=alert.alert_id, status="queued", alert_json=alert.model_dump_json(), created_at=now, updated_at=now))
 
     def set_case_status(self, case_id: str, status: str) -> None:
-        with self.connect() as conn:
-            conn.execute("UPDATE cases SET status=?, updated_at=? WHERE case_id=?", (status, _now(), case_id))
+        with self.engine.begin() as conn:
+            conn.execute(update(self.cases).where(self.cases.c.case_id == case_id).values(status=status, updated_at=_now()))
 
     def get_case(self, case_id: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            row = conn.execute("SELECT * FROM cases WHERE case_id=?", (case_id,)).fetchone()
-            return dict(row) if row else None
+        with self.engine.connect() as conn:
+            return self._dict(conn.execute(select(self.cases).where(self.cases.c.case_id == case_id)).first())
 
     def list_cases(self, limit: int = 50) -> list[dict[str, Any]]:
-        with self.connect() as conn:
-            return [dict(r) for r in conn.execute("SELECT case_id,alert_id,status,created_at,updated_at FROM cases ORDER BY created_at DESC LIMIT ?", (min(limit, 200),))]
+        stmt = select(self.cases.c.case_id, self.cases.c.alert_id, self.cases.c.status, self.cases.c.created_at, self.cases.c.updated_at).order_by(self.cases.c.created_at.desc()).limit(min(limit, 200))
+        with self.engine.connect() as conn:
+            return [dict(row._mapping) for row in conn.execute(stmt)]
 
     def save_evidence(self, records: list[EvidenceRecord]) -> None:
-        with self.connect() as conn:
+        with self.engine.begin() as conn:
             for item in records:
-                conn.execute(
-                    "INSERT OR REPLACE INTO evidence VALUES(?,?,?,?,?)",
-                    (item.evidence_id, item.case_id, item.native_event_id, item.source_type, item.model_dump_json()),
-                )
+                values = dict(evidence_id=item.evidence_id, case_id=item.case_id, native_event_id=item.native_event_id, source_type=item.source_type, record_json=item.model_dump_json())
+                self._upsert(conn, self.evidence, self.evidence.c.evidence_id == item.evidence_id, values)
 
     def evidence_for_case(self, case_id: str) -> list[EvidenceRecord]:
-        with self.connect() as conn:
-            rows = conn.execute("SELECT record_json FROM evidence WHERE case_id=?", (case_id,)).fetchall()
-            return [EvidenceRecord.model_validate_json(r[0]) for r in rows]
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(self.evidence.c.record_json).where(self.evidence.c.case_id == case_id))
+            return [EvidenceRecord.model_validate_json(row[0]) for row in rows]
 
     def save_result(self, result: AgentResult) -> None:
-        with self.connect() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO agent_runs VALUES(?,?,?,?,?,?,?,?,?)",
-                (result.run_id, result.case_id, result.agent_id, result.run_status.value, result.model_provider,
-                 result.model_id, result.model_dump_json(), result.started_at.isoformat(), result.completed_at.isoformat()),
-            )
+        with self.engine.begin() as conn:
+            values = dict(run_id=result.run_id, case_id=result.case_id, agent_id=result.agent_id, status=result.run_status.value, provider=result.model_provider, model_id=result.model_id, result_json=result.model_dump_json(), started_at=result.started_at.isoformat(), completed_at=result.completed_at.isoformat())
+            self._upsert(conn, self.agent_runs, self.agent_runs.c.run_id == result.run_id, values)
             for call in result.tool_calls:
-                conn.execute(
-                    "INSERT OR REPLACE INTO tool_calls VALUES(?,?,?,?,?,?)",
-                    (call.call_id, result.run_id, result.agent_id, call.tool_name, call.status, call.model_dump_json()),
-                )
-            conn.execute("UPDATE cases SET status=?, updated_at=? WHERE case_id=?", (result.run_status.value, _now(), result.case_id))
+                call_values = dict(call_id=call.call_id, run_id=result.run_id, agent_id=result.agent_id, tool_name=call.tool_name, status=call.status, call_json=call.model_dump_json())
+                self._upsert(conn, self.tool_calls, self.tool_calls.c.call_id == call.call_id, call_values)
+            conn.execute(update(self.cases).where(self.cases.c.case_id == result.case_id).values(status=result.run_status.value, updated_at=_now()))
 
     def results_for_case(self, case_id: str) -> list[AgentResult]:
-        with self.connect() as conn:
-            rows = conn.execute("SELECT result_json FROM agent_runs WHERE case_id=? ORDER BY started_at", (case_id,)).fetchall()
-            return [AgentResult.model_validate_json(r[0]) for r in rows]
+        stmt = select(self.agent_runs.c.result_json).where(self.agent_runs.c.case_id == case_id).order_by(self.agent_runs.c.started_at)
+        with self.engine.connect() as conn:
+            return [AgentResult.model_validate_json(row[0]) for row in conn.execute(stmt)]
 
     def append_memory(self, case_id: str, agent_id: str, kind: str, content: dict[str, Any]) -> None:
-        with self.connect() as conn:
-            conn.execute("INSERT INTO memories(case_id,agent_id,kind,content_json,created_at) VALUES(?,?,?,?,?)", (case_id, agent_id, kind, json.dumps(content), _now()))
+        with self.engine.begin() as conn:
+            conn.execute(insert(self.memories).values(case_id=case_id, agent_id=agent_id, kind=kind, content_json=json.dumps(content), created_at=_now()))
 
     def load_memory(self, case_id: str, agent_id: str, limit: int = 20) -> list[dict[str, Any]]:
-        with self.connect() as conn:
-            rows = conn.execute("SELECT kind,content_json,created_at FROM memories WHERE case_id=? AND agent_id=? ORDER BY id DESC LIMIT ?", (case_id, agent_id, min(limit, 100))).fetchall()
-            return [{"kind": r[0], "content": json.loads(r[1]), "created_at": r[2]} for r in rows]
+        stmt = select(self.memories.c.kind, self.memories.c.content_json, self.memories.c.created_at).where(and_(self.memories.c.case_id == case_id, self.memories.c.agent_id == agent_id)).order_by(self.memories.c.id.desc()).limit(min(limit, 100))
+        with self.engine.connect() as conn:
+            return [{"kind": row[0], "content": json.loads(row[1]), "created_at": row[2]} for row in conn.execute(stmt)]
 
     def set_assignment(self, agent_id: str, provider: str, model_id: str) -> None:
-        with self.connect() as conn:
-            conn.execute("INSERT INTO model_assignments VALUES(?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET provider=excluded.provider,model_id=excluded.model_id,updated_at=excluded.updated_at", (agent_id, provider, model_id, _now()))
+        values = dict(agent_id=agent_id, provider=provider, model_id=model_id, updated_at=_now())
+        with self.engine.begin() as conn:
+            self._upsert(conn, self.model_assignments, self.model_assignments.c.agent_id == agent_id, values)
 
     def get_assignment(self, agent_id: str) -> tuple[str, str]:
-        with self.connect() as conn:
-            row = conn.execute("SELECT provider,model_id FROM model_assignments WHERE agent_id=?", (agent_id,)).fetchone()
+        with self.engine.connect() as conn:
+            row = conn.execute(select(self.model_assignments.c.provider, self.model_assignments.c.model_id).where(self.model_assignments.c.agent_id == agent_id)).first()
             return (str(row[0]), str(row[1])) if row else ("offline", "deterministic-readonly-v1")
 
     def all_assignments(self) -> dict[str, tuple[str, str]]:
-        with self.connect() as conn:
-            return {str(r[0]): (str(r[1]), str(r[2])) for r in conn.execute("SELECT agent_id,provider,model_id FROM model_assignments")}
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(self.model_assignments.c.agent_id, self.model_assignments.c.provider, self.model_assignments.c.model_id))
+            return {str(row[0]): (str(row[1]), str(row[2])) for row in rows}
 
     def set_model_capability(self, provider: str, model_id: str, capability: str) -> None:
-        with self.connect() as conn:
-            conn.execute(
-                "INSERT INTO model_capabilities VALUES(?,?,?,?) ON CONFLICT(provider,model_id) DO UPDATE SET capability=excluded.capability,checked_at=excluded.checked_at",
-                (provider, model_id, capability, _now()),
-            )
+        values = dict(provider=provider, model_id=model_id, capability=capability, checked_at=_now())
+        where = and_(self.model_capabilities.c.provider == provider, self.model_capabilities.c.model_id == model_id)
+        with self.engine.begin() as conn:
+            self._upsert(conn, self.model_capabilities, where, values)
 
     def get_model_capability(self, provider: str, model_id: str) -> dict[str, str] | None:
-        with self.connect() as conn:
-            row = conn.execute("SELECT capability,checked_at FROM model_capabilities WHERE provider=? AND model_id=?", (provider, model_id)).fetchone()
+        stmt = select(self.model_capabilities.c.capability, self.model_capabilities.c.checked_at).where(and_(self.model_capabilities.c.provider == provider, self.model_capabilities.c.model_id == model_id))
+        with self.engine.connect() as conn:
+            row = conn.execute(stmt).first()
             return {"capability": str(row[0]), "checked_at": str(row[1])} if row else None
 
     def record_delegation(self, case_id: str, source: str, target: str, purpose: str, status: str) -> None:
-        with self.connect() as conn:
-            conn.execute("INSERT INTO delegations(case_id,source_agent,target_agent,purpose,status,created_at) VALUES(?,?,?,?,?,?)", (case_id, source, target, purpose, status, _now()))
+        with self.engine.begin() as conn:
+            conn.execute(insert(self.delegations).values(case_id=case_id, source_agent=source, target_agent=target, purpose=purpose, status=status, created_at=_now()))
 
     def save_report(self, report: CaseReport) -> None:
-        with self.connect() as conn:
-            conn.execute("INSERT INTO reports VALUES(?,?,?) ON CONFLICT(case_id) DO UPDATE SET report_json=excluded.report_json,updated_at=excluded.updated_at", (report.case_id, report.model_dump_json(), _now()))
+        values = dict(case_id=report.case_id, report_json=report.model_dump_json(), updated_at=_now())
+        with self.engine.begin() as conn:
+            self._upsert(conn, self.reports, self.reports.c.case_id == report.case_id, values)
 
     def get_report(self, case_id: str) -> CaseReport | None:
-        with self.connect() as conn:
-            row = conn.execute("SELECT report_json FROM reports WHERE case_id=?", (case_id,)).fetchone()
+        with self.engine.connect() as conn:
+            row = conn.execute(select(self.reports.c.report_json).where(self.reports.c.case_id == case_id)).first()
             return CaseReport.model_validate_json(row[0]) if row else None
 
     def enqueue_job(self, case_id: str, payload: dict[str, Any], idempotency_key: str | None) -> tuple[str, bool]:
         serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
         payload_hash = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-        with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self.engine.begin() as conn:
             if idempotency_key:
-                row = conn.execute("SELECT job_id,payload_hash,payload_json FROM jobs WHERE idempotency_key=?", (idempotency_key,)).fetchone()
+                row = conn.execute(select(self.jobs.c.job_id, self.jobs.c.payload_hash).where(self.jobs.c.idempotency_key == idempotency_key)).first()
                 if row:
-                    existing_hash = row["payload_hash"] or hashlib.sha256(str(row["payload_json"]).encode("utf-8")).hexdigest()
-                    if existing_hash != payload_hash:
+                    if row[1] != payload_hash:
                         raise IdempotencyConflict("idempotency key was already used with a different alert payload")
                     return str(row[0]), False
-            job_id = f"job-{uuid4().hex[:12]}"
-            now = _now()
-            conn.execute(
-                "INSERT INTO jobs(job_id,case_id,status,payload_json,idempotency_key,attempts,error,created_at,updated_at,payload_hash) VALUES(?,?,?,?,?,0,NULL,?,?,?)",
-                (job_id, case_id, "queued", serialized, idempotency_key, now, now, payload_hash),
-            )
+            job_id, now = f"job-{uuid4().hex[:12]}", _now()
+            conn.execute(insert(self.jobs).values(job_id=job_id, case_id=case_id, status="queued", payload_json=serialized, idempotency_key=idempotency_key, attempts=0, created_at=now, updated_at=now, payload_hash=payload_hash))
             return job_id, True
 
     def get_job_by_idempotency(self, idempotency_key: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            row = conn.execute("SELECT * FROM jobs WHERE idempotency_key=?", (idempotency_key,)).fetchone()
-            return dict(row) if row else None
+        with self.engine.connect() as conn:
+            return self._dict(conn.execute(select(self.jobs).where(self.jobs.c.idempotency_key == idempotency_key)).first())
 
     def claim_job(self, worker_id: str = "single-worker", lease_seconds: int = 120, max_attempts: int = 3) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            now = datetime.now(timezone.utc)
-            row = conn.execute(
-                "SELECT * FROM jobs WHERE attempts < ? AND (status='queued' OR (status='running' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?)) ORDER BY created_at LIMIT 1",
-                (max_attempts, now.isoformat()),
-            ).fetchone()
+        now = datetime.now(timezone.utc)
+        now_text = now.isoformat()
+        eligible = and_(self.jobs.c.attempts < max_attempts, or_(self.jobs.c.status == "queued", and_(self.jobs.c.status == "running", self.jobs.c.lease_expires_at.is_not(None), self.jobs.c.lease_expires_at < now_text)))
+        with self.engine.begin() as conn:
+            stmt = select(self.jobs).where(eligible).order_by(self.jobs.c.created_at).limit(1)
+            if self.engine.dialect.name == "postgresql":
+                stmt = stmt.with_for_update(skip_locked=True)
+            row = conn.execute(stmt).first()
             if not row:
                 return None
+            data = dict(row._mapping)
             lease_expires = (now + timedelta(seconds=max(30, lease_seconds))).isoformat()
-            updated = conn.execute(
-                "UPDATE jobs SET status='running',attempts=attempts+1,updated_at=?,lease_owner=?,lease_expires_at=?,heartbeat_at=? WHERE job_id=? AND (status='queued' OR lease_expires_at < ?)",
-                (now.isoformat(), worker_id, lease_expires, now.isoformat(), row["job_id"], now.isoformat()),
-            )
-            if updated.rowcount != 1:
+            changed = conn.execute(update(self.jobs).where(and_(self.jobs.c.job_id == data["job_id"], eligible)).values(status="running", attempts=self.jobs.c.attempts + 1, updated_at=now_text, lease_owner=worker_id, lease_expires_at=lease_expires, heartbeat_at=now_text))
+            if changed.rowcount != 1:
                 return None
-            result = dict(conn.execute("SELECT * FROM jobs WHERE job_id=?", (row["job_id"],)).fetchone())
-            result["status"] = "running"
-            return result
+            data.update(status="running", attempts=int(data["attempts"]) + 1, lease_owner=worker_id, lease_expires_at=lease_expires, heartbeat_at=now_text)
+            return data
 
     def update_job(self, job_id: str, status: str, error: str | None = None) -> None:
-        with self.connect() as conn:
-            conn.execute("UPDATE jobs SET status=?,error=?,updated_at=?,lease_owner=NULL,lease_expires_at=NULL,heartbeat_at=NULL WHERE job_id=?", (status, error, _now(), job_id))
+        with self.engine.begin() as conn:
+            conn.execute(update(self.jobs).where(self.jobs.c.job_id == job_id).values(status=status, error=error, updated_at=_now(), lease_owner=None, lease_expires_at=None, heartbeat_at=None))
 
     def heartbeat_job(self, job_id: str, worker_id: str, lease_seconds: int = 120) -> bool:
         now = datetime.now(timezone.utc)
-        with self.connect() as conn:
-            changed = conn.execute(
-                "UPDATE jobs SET heartbeat_at=?,lease_expires_at=?,updated_at=? WHERE job_id=? AND status='running' AND lease_owner=?",
-                (now.isoformat(), (now + timedelta(seconds=max(30, lease_seconds))).isoformat(), now.isoformat(), job_id, worker_id),
-            )
+        with self.engine.begin() as conn:
+            changed = conn.execute(update(self.jobs).where(and_(self.jobs.c.job_id == job_id, self.jobs.c.status == "running", self.jobs.c.lease_owner == worker_id)).values(heartbeat_at=now.isoformat(), lease_expires_at=(now + timedelta(seconds=max(30, lease_seconds))).isoformat(), updated_at=now.isoformat()))
             return changed.rowcount == 1
 
     def get_job_for_case(self, case_id: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            row = conn.execute("SELECT * FROM jobs WHERE case_id=? ORDER BY created_at DESC LIMIT 1", (case_id,)).fetchone()
-            return dict(row) if row else None
+        stmt = select(self.jobs).where(self.jobs.c.case_id == case_id).order_by(self.jobs.c.created_at.desc()).limit(1)
+        with self.engine.connect() as conn:
+            return self._dict(conn.execute(stmt).first())
 
+    def get_threat_intel_cache(self, indicator: str, provider: str) -> dict[str, Any] | None:
+        stmt = select(self.threat_intel_cache.c.result_json).where(and_(self.threat_intel_cache.c.indicator == indicator, self.threat_intel_cache.c.provider == provider, self.threat_intel_cache.c.expires_at > _now()))
+        with self.engine.connect() as conn:
+            row = conn.execute(stmt).first()
+            return json.loads(row[0]) if row else None
+
+    def set_threat_intel_cache(self, indicator: str, provider: str, result: dict[str, Any], ttl_hours: int = 168) -> None:
+        now = datetime.now(timezone.utc)
+        values = dict(indicator=indicator, provider=provider, result_json=json.dumps(result, default=str), expires_at=(now + timedelta(hours=max(1, ttl_hours))).isoformat(), updated_at=now.isoformat())
+        where = and_(self.threat_intel_cache.c.indicator == indicator, self.threat_intel_cache.c.provider == provider)
+        with self.engine.begin() as conn:
+            self._upsert(conn, self.threat_intel_cache, where, values)

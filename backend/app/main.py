@@ -7,10 +7,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.dashboard import router as dashboard_router
+from app.api.ai_settings import router as ai_settings_router
 from app.api.errors import api_error
 from app.api.investigations import router as investigations_router
 from app.api.routes import router
 from app.api.system import router as system_router
+from app.api.soar import router as soar_router
 
 log = logging.getLogger("vigilance")
 
@@ -30,7 +32,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="Vigilance API",
     description="AI-Assisted SIEM and SOAR Platform",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 
@@ -39,8 +41,8 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in os.getenv("FRONTEND_ORIGIN", "http://localhost:5173").split(",") if o.strip()],
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_methods=["GET", "POST", "PUT"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 
@@ -58,10 +60,12 @@ async def unexpected_error(_: Request, exc: Exception):
 
 @app.get("/")
 async def root():
-    return {"application": "Vigilance", "status": "running", "version": "0.1.0"}
+    return {"application": "Vigilance", "status": "running", "version": "0.2.0"}
 
 
 app.include_router(router, prefix="/api/v1", tags=["Wazuh Integration"])
 app.include_router(system_router, prefix="/api/v1", tags=["System"])
 app.include_router(dashboard_router, prefix="/api/v1/dashboard", tags=["Dashboard"])
 app.include_router(investigations_router, prefix="/api/v1/ai", tags=["AI Investigations"])
+app.include_router(ai_settings_router, prefix="/api/v1/ai", tags=["AI Settings"])
+app.include_router(soar_router, prefix="/api/v1/soar", tags=["SOAR"])

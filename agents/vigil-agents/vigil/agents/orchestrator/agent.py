@@ -54,10 +54,17 @@ class OrchestratorAgent(BaseAgent):
             for ref in result.evidence_refs
         ]
         names = ", ".join(r.agent_id.title() for r in result.specialist_results) or "no specialist"
+        if result.security_assessment == SecurityAssessment.SUSPICIOUS:
+            meaning = "The evidence contains activity that needs analyst attention, but it does not by itself prove compromise."
+        elif result.security_assessment == SecurityAssessment.INCONCLUSIVE:
+            meaning = "The available evidence does not support a reliable conclusion yet."
+        else:
+            meaning = "The available evidence was reviewed, but no final security decision should be made without analyst validation."
+        coverage = f"{len(result.observed_facts)} supported finding(s), {len(result.evidence_refs)} evidence reference(s), and {len(result.evidence_gaps)} open question(s) were recorded."
         report = CaseReport(
             case_id=result.case_id, status=result.run_status,
             security_assessment=result.security_assessment,
-            executive_summary=f"VIGIL completed a bounded read-only investigation using {names}. The assessment is {result.security_assessment.value}; this is not proof of compromise and requires analyst review.",
+            executive_summary=f"{meaning} VIGIL used {names} in a bounded, read-only investigation. {coverage}",
             timeline=timeline, specialist_results=result.specialist_results,
             supported_findings=result.observed_facts,
             unresolved_questions=result.evidence_gaps,

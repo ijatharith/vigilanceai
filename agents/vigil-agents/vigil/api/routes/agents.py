@@ -1,8 +1,24 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field, field_validator
 
 from vigil.api.auth import require_bearer
+from vigil.llm.model_catalog import ModelCatalogError
+from vigil.llm.provider_registry import PROVIDERS
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_bearer)])
+
+
+class ModelAssignment(BaseModel):
+    provider: str = Field(min_length=2, max_length=50)
+    model_id: str = Field(min_length=1, max_length=300)
+
+    @field_validator("provider", "model_id")
+    @classmethod
+    def safe_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value or any(ord(char) < 32 for char in value):
+            raise ValueError("value contains unsupported characters")
+        return value
 
 
 @router.get("/agents", tags=["agents"])
@@ -15,4 +31,69 @@ def agents(request: Request):
         provider, model = registry.dependencies.model_manager.assignment(agent_id)
         output.append({"agent_id": agent_id, "display_name": config.display_name, "purpose": config.purpose, "tools": sorted(config.allowed_tools), "skills": [s.name for s in agent.get_skills()], "provider": provider, "model_id": model})
     return {"agents": output, "plugins": registry.list_plugins()}
+
+
+@router.get("/providers", tags=["models"])
+def providers(request: Request):
+    credentials = request.app.state.registry.dependencies.model_manager.credentials
+    return {
+        "providers": [
+            {
+                "provider_id": provider.provider_id,
+                "display_name": provider.display_name,
+                "configured": credentials.configured(provider.provider_id),
+            }
+            for provider in PROVIDERS.values()
+        ],
+        "offline": {
+            "provider_id": "offline",
+            "display_name": "Offline deterministic",
+            "configured": True,
+            "models": [{"model_id": "deterministic-readonly-v1", "display_name": "Deterministic read-only v1"}],
+        },
+    }
+
+
+@router.get("/providers/{provider_id}/models", tags=["models"])
+async def provider_models(
+    provider_id: str,
+    request: Request,
+    refresh: bool = Query(default=False),
+):
+    if provider_id == "offline":
+        return {"provider_id": provider_id, "models": [{"model_id": "deterministic-readonly-v1", "display_name": "Deterministic read-only v1"}], "stale": False}
+    if provider_id not in PROVIDERS:
+        raise HTTPException(404, detail={"code": "provider_not_found", "message": "Unknown model provider."})
+    try:
+        models, stale = await request.app.state.registry.dependencies.model_manager.models(provider_id, refresh=refresh)
+    except (RuntimeError, ModelCatalogError) as exc:
+        raise HTTPException(409, detail={"code": "model_catalog_unavailable", "message": str(exc)}) from exc
+    return {
+        "provider_id": provider_id,
+        "models": [{"model_id": model.model_id, "display_name": model.display_name} for model in models],
+        "stale": stale,
+    }
+
+
+@router.put("/agents/{agent_id}/model", tags=["models"])
+def assign_model(agent_id: str, body: ModelAssignment, request: Request):
+    manager = request.app.state.registry.dependencies.model_manager
+    try:
+        manager.assign(agent_id, body.provider, body.model_id)
+    except ValueError as exc:
+        raise HTTPException(422, detail={"code": "invalid_model_assignment", "message": str(exc)}) from exc
+    provider, model_id = manager.assignment(agent_id)
+    return {"agent_id": agent_id, "provider": provider, "model_id": model_id, "capability": manager.capability(agent_id)}
+
+
+@router.post("/agents/{agent_id}/model/probe", tags=["models"])
+async def probe_model(agent_id: str, request: Request):
+    manager = request.app.state.registry.dependencies.model_manager
+    if agent_id not in request.app.state.registry.list():
+        raise HTTPException(404, detail={"code": "agent_not_found", "message": "Unknown agent."})
+    try:
+        capability = await manager.probe_tool_capability(agent_id)
+    except RuntimeError as exc:
+        raise HTTPException(409, detail={"code": "model_probe_failed", "message": str(exc)}) from exc
+    return {"agent_id": agent_id, "capability": capability}
 

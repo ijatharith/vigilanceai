@@ -22,15 +22,66 @@ import {
   ReviewBadge,
   RunStatusBadge,
   SectionLabel,
+  Select,
   SeverityBadge,
   Table,
   Tabs,
   tdClass,
 } from "../components/ui";
-import { ApiError, post } from "../lib/api";
+import { api, ApiError, post } from "../lib/api";
 import { useApp } from "../lib/appContext";
 import { downloadJson, formatDateTime, humanize } from "../lib/format";
-import type { CaseReport, CaseRow, ReviewDecision } from "../lib/types";
+import type { CaseReport, CaseRow, LifecycleStatus, ReviewDecision } from "../lib/types";
+
+const LIFECYCLE_NEXT: Record<LifecycleStatus, LifecycleStatus[]> = {
+  new: ["triage", "investigating"],
+  triage: ["investigating", "awaiting_review", "resolved"],
+  investigating: ["awaiting_review", "resolved"],
+  awaiting_review: ["investigating", "resolved"],
+  resolved: ["closed", "investigating"],
+  closed: ["investigating"],
+};
+
+function LifecyclePanel({ caseRow, onDone }: { caseRow: CaseRow; onDone: () => void }) {
+  const { notify, reloadStats } = useApp();
+  const current = caseRow.lifecycle_status || "new";
+  const options = [current, ...LIFECYCLE_NEXT[current]];
+  const [status, setStatus] = useState<LifecycleStatus>(current);
+  const [assignedTo, setAssignedTo] = useState(caseRow.assigned_to ?? "");
+  type Disposition = NonNullable<CaseRow["disposition"]>;
+  const [disposition, setDisposition] = useState<Disposition>(caseRow.disposition ?? "inconclusive");
+  const [summary, setSummary] = useState(caseRow.resolution_summary ?? "");
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      await api(`/ai/investigations/${caseRow.case_id}/lifecycle`, { method: "PUT", body: JSON.stringify({ status, assigned_to: assignedTo, disposition: status === "resolved" ? disposition : undefined, resolution_summary: status === "resolved" ? summary : undefined }) });
+      notify({ tone: "ok", title: "Case updated", body: `Case is now ${humanize(status)}. The original Wazuh alert remains available under its retention policy.` });
+      reloadStats();
+      onDone();
+    } catch (error) {
+      const err = error as ApiError;
+      notify({ tone: "fail", title: "Case was not updated", body: `${err.message} (${err.code})` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Panel title="Case handling" aside={<Badge tone={current === "resolved" || current === "closed" ? "ok" : current === "awaiting_review" ? "warn" : "info"}>{humanize(current)}</Badge>}>
+      <p className="m-0 text-[13px] text-muted">This workflow status belongs to Vigilance. Resolving a case does not delete or edit the source Wazuh alert.</p>
+      <Select label="Move case to" value={status} onChange={setStatus} options={options.map((value) => ({ value, label: humanize(value) }))} />
+      <label className="flex flex-col gap-1 text-xs text-muted">Assigned analyst<input value={assignedTo} onChange={(event) => setAssignedTo(event.target.value)} maxLength={100} className="min-h-10 rounded-lg border border-line bg-bg px-3 text-[13px] text-fg" placeholder="Name or team" /></label>
+      {status === "resolved" && <>
+        <Select label="Disposition" value={disposition} onChange={setDisposition} options={(["true_positive", "false_positive", "benign_expected", "duplicate", "inconclusive"] as Disposition[]).map((value) => ({ value, label: humanize(value) }))} />
+        <label className="flex flex-col gap-1 text-xs text-muted">Resolution summary<textarea value={summary} onChange={(event) => setSummary(event.target.value)} maxLength={2000} rows={4} className="rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg" placeholder="What happened, what was checked, and why the case can be resolved" /></label>
+      </>}
+      <Button size="sm" variant="primary" loading={busy} disabled={busy || (status === current && assignedTo === (caseRow.assigned_to ?? "")) || (status === "resolved" && summary.trim().length === 0)} onClick={save}>Save case status</Button>
+      {caseRow.resolution_summary && <p className="m-0 rounded-lg border border-line bg-bg/40 p-3 text-[13px]"><span className="font-medium">Resolution:</span> {caseRow.resolution_summary}</p>}
+    </Panel>
+  );
+}
 
 function ReviewPanel({ caseRow, onDone }: { caseRow: CaseRow; onDone: () => void }) {
   const { notify, reloadStats } = useApp();
@@ -196,6 +247,7 @@ export default function IncidentDetail() {
           <Panel title="Agent activity" aside={finished ? <span>Finished</span> : <span>Polling every 3 s</span>}>
             <InvestigationProgress status={s} reportReady={!!s?.report_ready} />
           </Panel>
+          {caseRow && <LifecyclePanel caseRow={caseRow} onDone={status.reload} />}
           {caseRow && r && (caseRow.status === "completed" || caseRow.status === "partial" || r.status === "completed" || r.status === "partial") && (
             <ReviewPanel caseRow={caseRow} onDone={status.reload} />
           )}

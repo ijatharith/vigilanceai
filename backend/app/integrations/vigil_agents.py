@@ -18,6 +18,7 @@ from app.core.config import settings
 
 CASE_ID = re.compile(r"^case-[0-9a-f]{12}$")
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+_TRUSTED_DOCKER_SERVICES = {"agents-api"}
 
 
 class AgentsServiceError(RuntimeError):
@@ -36,9 +37,13 @@ class VigilAgentsClient:
         parsed = urlparse(base_url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError("VIGIL_AGENTS_URL must be an http(s) URL")
-        # Plain HTTP is only acceptable to this machine; anything else needs TLS.
-        if parsed.scheme == "http" and parsed.hostname not in _LOOPBACK:
-            raise ValueError("VIGIL_AGENTS_URL must use HTTPS unless it is loopback")
+        # Plain HTTP is limited to loopback or the isolated Compose service name.
+        allowed_http_hosts = _LOOPBACK | _TRUSTED_DOCKER_SERVICES
+        if parsed.scheme == "http" and parsed.hostname not in allowed_http_hosts:
+            raise ValueError(
+                "VIGIL_AGENTS_URL must use HTTPS unless it is loopback or the "
+                "trusted internal Docker service"
+            )
         self.base_url = base_url.rstrip("/")
         self._token = token
         self._timeout = timeout
@@ -101,6 +106,25 @@ class VigilAgentsClient:
 
     async def agents(self) -> dict | list:
         return self._check(await self._request("GET", "/api/v1/agents"))
+
+    async def providers(self) -> dict:
+        return self._check(await self._request("GET", "/api/v1/providers"))
+
+    async def models(self, provider_id: str, *, refresh: bool = False) -> dict:
+        if not re.fullmatch(r"[a-z0-9_-]{2,50}", provider_id):
+            raise AgentsServiceError("INVALID_PROVIDER", "Invalid model provider.", 422)
+        suffix = "?refresh=true" if refresh else ""
+        return self._check(await self._request("GET", f"/api/v1/providers/{provider_id}/models{suffix}"))
+
+    async def assign_model(self, agent_id: str, provider: str, model_id: str) -> dict:
+        if agent_id not in {"orchestrator", "triage", "malware", "hunter"}:
+            raise AgentsServiceError("INVALID_AGENT", "Unknown AI agent.", 422)
+        return self._check(await self._request("PUT", f"/api/v1/agents/{agent_id}/model", json={"provider": provider, "model_id": model_id}))
+
+    async def probe_model(self, agent_id: str) -> dict:
+        if agent_id not in {"orchestrator", "triage", "malware", "hunter"}:
+            raise AgentsServiceError("INVALID_AGENT", "Unknown AI agent.", 422)
+        return self._check(await self._request("POST", f"/api/v1/agents/{agent_id}/model/probe"))
 
 
 def _valid(case_id: str) -> str:

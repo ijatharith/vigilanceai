@@ -38,6 +38,26 @@ class ReviewRequest(BaseModel):
     note: str = Field(default="", max_length=1000)
 
 
+LifecycleStatus = Literal["new", "triage", "investigating", "awaiting_review", "resolved", "closed"]
+
+
+class LifecycleRequest(BaseModel):
+    status: LifecycleStatus
+    assigned_to: str | None = Field(default=None, max_length=100)
+    disposition: Literal["true_positive", "false_positive", "benign_expected", "duplicate", "inconclusive"] | None = None
+    resolution_summary: str | None = Field(default=None, max_length=2000)
+
+
+ALLOWED_TRANSITIONS: dict[str, set[str]] = {
+    "new": {"triage", "investigating"},
+    "triage": {"investigating", "awaiting_review", "resolved"},
+    "investigating": {"awaiting_review", "resolved"},
+    "awaiting_review": {"investigating", "resolved"},
+    "resolved": {"closed", "investigating"},
+    "closed": {"investigating"},
+}
+
+
 def _error(exc: AgentsServiceError) -> JSONResponse:
     return JSONResponse(
         status_code=exc.status_code,
@@ -71,6 +91,12 @@ def _case_row(c: InvestigationCase) -> dict:
         "alert_level": c.alert_level,
         "status": c.status,
         "security_assessment": c.security_assessment,
+        "lifecycle_status": c.lifecycle_status,
+        "assigned_to": c.assigned_to,
+        "disposition": c.disposition,
+        "resolution_summary": c.resolution_summary,
+        "resolved_at": c.resolved_at.isoformat() if c.resolved_at else None,
+        "closed_at": c.closed_at.isoformat() if c.closed_at else None,
         "review_decision": c.review_decision,
         "review_note": c.review_note,
         "reviewed_at": c.reviewed_at.isoformat() if c.reviewed_at else None,
@@ -106,6 +132,8 @@ def _cache_status(db: Session, case_id: str, status: str | None = None, assessme
         row.status, changed = status, True
     if assessment and row.security_assessment != assessment:
         row.security_assessment, changed = assessment, True
+    if status in {"completed", "partial"} and row.lifecycle_status in {"new", "triage", "investigating"}:
+        row.lifecycle_status, changed = "awaiting_review", True
     if changed:
         db.commit()
 
@@ -145,6 +173,8 @@ async def list_investigations(
                 continue
             if isinstance(result, dict) and result.get("status"):
                 row.status = result["status"]
+                if result["status"] in {"completed", "partial"} and row.lifecycle_status in {"new", "triage", "investigating"}:
+                    row.lifecycle_status = "awaiting_review"
         db.commit()
     return {
         "success": True,
@@ -228,6 +258,46 @@ def review_investigation(
     db.commit()
     record_audit(db, "investigation.review", resource=case_id,
                  context={"decision": body.decision, "has_note": bool(row.review_note)})
+    return {"success": True, "data": _case_row(row)}
+
+
+@router.put("/investigations/{case_id}/lifecycle")
+def update_lifecycle(
+    body: LifecycleRequest,
+    case_id: str = Path(..., pattern=CASE_ID_PATTERN),
+    db: Session = Depends(get_db),
+):
+    row = db.query(InvestigationCase).filter(InvestigationCase.case_id == case_id).first()
+    if row is None:
+        return _error(AgentsServiceError("CASE_NOT_FOUND", "This case was not started from Vigilance.", 404))
+    current = row.lifecycle_status or "new"
+    if body.status != current and body.status not in ALLOWED_TRANSITIONS.get(current, set()):
+        return _error(AgentsServiceError("INVALID_CASE_TRANSITION", f"A case cannot move from {current} to {body.status}.", 409))
+    if body.status == "resolved" and (not body.disposition or not (body.resolution_summary or "").strip()):
+        return _error(AgentsServiceError("RESOLUTION_REQUIRED", "Choose a disposition and provide a resolution summary.", 422))
+    if body.status == "closed" and current != "resolved":
+        return _error(AgentsServiceError("RESOLVE_BEFORE_CLOSE", "Resolve the case before closing it.", 409))
+
+    now = datetime.now(timezone.utc)
+    row.lifecycle_status = body.status
+    if body.assigned_to is not None:
+        row.assigned_to = body.assigned_to.strip() or None
+    if body.disposition is not None:
+        row.disposition = body.disposition
+    if body.resolution_summary is not None:
+        row.resolution_summary = body.resolution_summary.strip() or None
+    if body.status == "resolved":
+        row.resolved_at = now
+        row.closed_at = None
+    elif body.status == "closed":
+        row.closed_at = now
+    elif body.status == "investigating" and current in {"resolved", "closed"}:
+        row.resolved_at = None
+        row.closed_at = None
+        row.disposition = None
+        row.resolution_summary = None
+    db.commit()
+    record_audit(db, "case.lifecycle.update", resource=case_id, context={"from": current, "to": body.status, "disposition": row.disposition})
     return {"success": True, "data": _case_row(row)}
 
 

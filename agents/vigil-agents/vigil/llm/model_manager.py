@@ -23,6 +23,8 @@ class ModelManager:
                 raise ValueError("unsupported offline model")
         else:
             get_provider(provider)
+            if not self.credentials.configured(provider):
+                raise ValueError(f"API key is not configured for {provider}")
         self.store.set_assignment(agent_id, provider, model_id)
 
     async def models(self, provider_id: str, refresh: bool = False, transport=None):

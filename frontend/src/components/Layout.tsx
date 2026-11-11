@@ -18,6 +18,7 @@ const SERVICE_NAMES: Record<string, string> = {
   wazuh_manager: "Wazuh Manager",
   wazuh_indexer: "Wazuh Indexer",
   vigil_agents: "VIGIL agents",
+  n8n: "n8n response workflow",
 };
 
 function readCollapsed(): boolean {
@@ -92,7 +93,7 @@ function Sidebar({ collapsed, onToggle, mobileOpen, onNavigate }: { collapsed: b
         <div className={`flex flex-col gap-1 rounded-lg border border-line p-3 ${collapsed ? "lg:hidden" : ""}`}>
           <span className="text-xs font-medium">Local analyst</span>
           <span className="text-[11px] text-subtle">No authentication (localhost only)</span>
-          <Mono className="text-[11px] text-subtle">Vigilance 0.1.0 · FYP</Mono>
+          <Mono className="text-[11px] text-subtle">Vigilance 0.2.0 · FYP</Mono>
         </div>
         <Button variant="ghost" size="sm" onClick={onToggle} className="hidden lg:inline-flex" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} icon={collapsed ? <Icon.ChevronRight size={16} /> : <Icon.ChevronLeft size={16} />}>
           <span className={collapsed ? "sr-only" : ""}>Collapse</span>
@@ -151,12 +152,6 @@ function HealthIndicator() {
                     </span>
                   </li>
                 ))}
-              <li className="flex items-center justify-between gap-2 text-[13px]">
-                <span className="flex items-center gap-2">
-                  <ServiceDot status="not_configured" /> n8n / SOAR
-                </span>
-                <span className="text-xs text-muted">Planned (Phase 5)</span>
-              </li>
             </ul>
           )}
           <span className="text-[11px] text-subtle">Checked every 30 s by the backend. Statuses are live, not sample data.</span>
