@@ -1,0 +1,115 @@
+# Vigil stack. Start with:  docker compose up --build -d
+# Secrets come from the git-ignored root .env plus each service's own .env.
+#
+# agents, worker and backend share ONE network namespace
+# (network_mode: "service:agents"), so the backend reaches the agents service at
+# http://127.0.0.1:8100 (it refuses plain HTTP to anything that is not loopback).
+#
+# Wazuh runs as its own Compose project (wazuh-docker/single-node). The agents
+# container also joins that project's network, so everything in the shared
+# namespace reaches it by name: wazuh.indexer:9200 and wazuh.manager:55000.
+# Start Wazuh first - its network must exist before this stack can start.
+#
+# Windows: run Compose from a path with an UPPERCASE drive letter
+# (cd C:\Users\...\Vigil). VS Code terminals sometimes open the folder as "c:\...",
+# and then the build fails with "additional privileges requested: --allow=fs.read".
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: vigil_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: vigil_db
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vigil_user -d vigil_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  agents:
+    build: ./agents/vigil-agents
+    image: vigil-agents:local
+    env_file: ./agents/vigil-agents/.env
+    environment:
+      VIGIL_API_TOKEN: ${VIGIL_API_TOKEN}
+      VIGIL_DATA_DIR: /data
+      VIGIL_CONFIG_DIR: /data/config
+      VIGIL_WAZUH_CA_BUNDLE: /certs/root-ca.pem
+      VIGIL_WAZUH_INDEXER_URL: https://wazuh.indexer:9200
+      VIGIL_WAZUH_INDEXER_USERNAME: ${WAZUH_INDEXER_USERNAME}
+      VIGIL_WAZUH_INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD}
+    volumes:
+      - agentdata:/data
+      - ${WAZUH_CA_FILE}:/certs/root-ca.pem:ro
+    networks:
+      - default
+      - wazuh
+    ports:
+      # Bound to this PC only: the backend has no login yet.
+      - "127.0.0.1:8000:8000"   # backend API (shares this container's network)
+      - "127.0.0.1:8100:8100"   # agents API
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    image: vigil-agents:local   # same image as "agents"; built once
+    command: ["vigil", "worker"]
+    network_mode: "service:agents"
+    env_file: ./agents/vigil-agents/.env
+    environment:
+      VIGIL_API_TOKEN: ${VIGIL_API_TOKEN}
+      VIGIL_DATA_DIR: /data
+      VIGIL_CONFIG_DIR: /data/config
+      VIGIL_WAZUH_CA_BUNDLE: /certs/root-ca.pem
+      VIGIL_WAZUH_INDEXER_URL: https://wazuh.indexer:9200
+      VIGIL_WAZUH_INDEXER_USERNAME: ${WAZUH_INDEXER_USERNAME}
+      VIGIL_WAZUH_INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD}
+    volumes:
+      - agentdata:/data
+      - ${WAZUH_CA_FILE}:/certs/root-ca.pem:ro
+    depends_on:
+      agents:
+        condition: service_healthy
+
+  backend:
+    build: ./backend
+    network_mode: "service:agents"
+    env_file: ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg://vigil_user:${POSTGRES_PASSWORD}@postgres:5432/vigil_db
+      VIGIL_AGENTS_URL: http://127.0.0.1:8100
+      VIGIL_AGENTS_TOKEN: ${VIGIL_API_TOKEN}
+      FRONTEND_ORIGIN: http://localhost:8080
+      WAZUH_API_URL: https://wazuh.manager:55000
+      WAZUH_API_USERNAME: ${WAZUH_API_USERNAME}
+      WAZUH_API_PASSWORD: ${WAZUH_API_PASSWORD}
+      WAZUH_INDEXER_URL: https://wazuh.indexer:9200
+      WAZUH_INDEXER_USERNAME: ${WAZUH_INDEXER_USERNAME}
+      WAZUH_INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      agents:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      - backend
+
+networks:
+  wazuh:
+    external: true
+    name: single-node_default
+
+volumes:
+  pgdata:
+  agentdata:
