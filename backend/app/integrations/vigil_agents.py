@@ -75,17 +75,26 @@ class VigilAgentsClient:
         if resp.status_code in (401, 403):
             raise AgentsServiceError("AGENTS_AUTH_FAILED", "The agents service rejected the backend's token.", 502)
         if resp.status_code == 404:
-            raise AgentsServiceError("CASE_NOT_FOUND", "Investigation case not found.", 404)
+            detail = _detail(resp)
+            code = str(detail.get("code") or "CASE_NOT_FOUND").upper()
+            message = str(detail.get("message") or "Investigation case not found.")
+            raise AgentsServiceError(code, message, 404)
         if resp.status_code == 409:
             detail = _detail_code(resp)
             msg = {
                 "report_not_ready": "The report is not ready yet.",
                 "report_unavailable": "The investigation ended without a report.",
                 "idempotency_conflict": "This alert was already submitted with different content.",
+                "case_running": "A queued or running investigation cannot be deleted.",
             }.get(detail, "The request conflicts with the investigation's current state.")
             raise AgentsServiceError(detail.upper() if detail else "CONFLICT", msg, 409)
-        if resp.status_code in (413, 422):
-            raise AgentsServiceError("INVALID_ALERT", "The alert was rejected as invalid or too large.", 422)
+        if resp.status_code == 413:
+            raise AgentsServiceError("INVALID_ALERT", "The alert was rejected as too large.", 413)
+        if resp.status_code == 422:
+            detail = _detail(resp)
+            code = str(detail.get("code") or "INVALID_REQUEST").upper()
+            message = str(detail.get("message") or "The request was rejected as invalid.")
+            raise AgentsServiceError(code, message, 422)
         if 300 <= resp.status_code < 400:
             raise AgentsServiceError("AGENTS_REDIRECT_REFUSED", "The agents service tried to redirect; refused.")
         raise AgentsServiceError("AGENTS_ERROR", f"The agents service failed ({resp.status_code}).")
@@ -103,6 +112,9 @@ class VigilAgentsClient:
 
     async def report(self, case_id: str) -> dict:
         return self._check(await self._request("GET", f"/api/v1/investigations/{_valid(case_id)}/report"))
+
+    async def delete_case(self, case_id: str) -> dict:
+        return self._check(await self._request("DELETE", f"/api/v1/investigations/{_valid(case_id)}"))
 
     async def agents(self) -> dict | list:
         return self._check(await self._request("GET", "/api/v1/agents"))
@@ -134,11 +146,15 @@ def _valid(case_id: str) -> str:
 
 
 def _detail_code(resp: httpx.Response) -> str:
+    return str(_detail(resp).get("code") or "")
+
+
+def _detail(resp: httpx.Response) -> dict[str, Any]:
     try:
         detail = resp.json().get("detail")
     except ValueError:
-        return ""
-    return detail.get("code", "") if isinstance(detail, dict) else ""
+        return {}
+    return detail if isinstance(detail, dict) else {}
 
 
 vigil_agents = VigilAgentsClient(settings.VIGIL_AGENTS_URL, settings.VIGIL_AGENTS_TOKEN)

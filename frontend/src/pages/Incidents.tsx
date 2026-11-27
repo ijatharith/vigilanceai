@@ -5,6 +5,7 @@ import {
   AssessmentBadge,
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
   ErrorState,
   LoadingRows,
@@ -20,6 +21,8 @@ import {
   tdClass,
 } from "../components/ui";
 import { formatDateTime, formatRelative } from "../lib/format";
+import { api, ApiError } from "../lib/api";
+import { useApp } from "../lib/appContext";
 import type { CaseRow } from "../lib/types";
 import { useApi } from "../lib/useApi";
 
@@ -34,7 +37,10 @@ const ORIGIN: Record<CaseRow["origin"], string> = {
 
 export default function Incidents() {
   const navigate = useNavigate();
+  const { notify, reloadStats } = useApp();
   const [filter, setFilter] = useState<Filter>("all");
+  const [deleteTarget, setDeleteTarget] = useState<CaseRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const anyActive = (rows?: CaseRow[]) => rows?.some((r) => !["resolved", "closed"].includes(r.lifecycle_status));
   const cases = useApi<CaseRow[]>("/ai/investigations?limit=200", { interval: 10_000 });
   const rows = cases.data ?? [];
@@ -57,6 +63,24 @@ export default function Incidents() {
     if (filter === "failed") return r.status === "failed" || r.status === "cancelled";
     return true;
   });
+
+  const remove = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await api(`/ai/investigations/${deleteTarget.case_id}`, { method: "DELETE" });
+      notify({ tone: "ok", title: "Incident deleted", body: `${deleteTarget.case_id} and its agent data were removed from PostgreSQL.` });
+      setDeleteTarget(null);
+      cases.reload();
+      reloadStats();
+    } catch (error) {
+      const err = error as ApiError;
+      notify({ tone: "fail", title: "Incident was not deleted", body: `${err.message} (${err.code})` });
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <>
@@ -99,7 +123,7 @@ export default function Incidents() {
         ) : !cases.settled ? (
           <LoadingRows rows={6} />
         ) : shown.length ? (
-          <Table head={["Case", "Alert", "Alert severity", "Handling status", "AI run", "AI assessment", "Analyst review", "Opened"]} minWidth="min-w-250">
+          <Table head={["Case", "Alert", "Alert severity", "Handling status", "AI run", "AI assessment", "Analyst review", "Opened", "Actions"]} minWidth="min-w-250">
             {shown.map((c) => (
               <tr key={c.case_id} className={rowButtonClass} tabIndex={0} onClick={() => navigate(`/incidents/${c.case_id}`)} onKeyDown={(e) => e.key === "Enter" && navigate(`/incidents/${c.case_id}`)}>
                 <td className={tdClass}>
@@ -124,6 +148,16 @@ export default function Incidents() {
                 <td className={`${tdClass} whitespace-nowrap text-muted`} title={formatDateTime(c.created_at)}>
                   {formatRelative(c.created_at)}
                 </td>
+                <td className={tdClass}>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    icon={<Icon.Trash size={14} />}
+                    onClick={(event) => { event.stopPropagation(); setDeleteTarget(c); }}
+                    onKeyDown={(event) => event.stopPropagation()}
+                    aria-label={`Delete ${c.case_id}`}
+                  >Delete</Button>
+                </td>
               </tr>
             ))}
           </Table>
@@ -135,6 +169,9 @@ export default function Incidents() {
           </EmptyState>
         )}
       </Panel>
+      <ConfirmDialog open={!!deleteTarget} title="Delete this incident?" busy={deleting} onCancel={() => setDeleteTarget(null)} onConfirm={remove}>
+        This permanently deletes <Mono>{deleteTarget?.case_id}</Mono> and all agent-owned evidence, runs, reports and linked response requests. Running investigations cannot be deleted.
+      </ConfirmDialog>
     </>
   );
 }

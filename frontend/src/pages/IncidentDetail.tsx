@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { Icon } from "../components/icons";
 import {
   BulletList,
@@ -13,6 +13,7 @@ import {
   AssessmentBadge,
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
   ErrorState,
   KeyValue,
@@ -178,9 +179,13 @@ function Evidence({ report }: { report: CaseReport }) {
 
 export default function IncidentDetail() {
   const { caseId = "" } = useParams();
+  const navigate = useNavigate();
+  const { notify, reloadStats } = useApp();
   const valid = /^case-[0-9a-f]{12}$/.test(caseId);
   const { status, report, caseRow, finished, reportMissing } = useInvestigation(valid ? caseId : null);
   const [specTab, setSpecTab] = useState<string>("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const r = report.data;
   const s = status.data;
 
@@ -194,6 +199,21 @@ export default function IncidentDetail() {
   const specialists = r?.specialist_results ?? [];
   const activeSpec = specTab || specialists[0]?.agent_id || "";
   const models = Array.from(new Set((s?.agent_runs ?? []).map((a) => `${a.model_provider} · ${a.model_id}`)));
+
+  const remove = async () => {
+    setDeleting(true);
+    try {
+      await api(`/ai/investigations/${caseId}`, { method: "DELETE" });
+      notify({ tone: "ok", title: "Incident deleted", body: "The case, report, evidence, agent runs and linked response requests were removed from PostgreSQL." });
+      reloadStats();
+      navigate("/incidents", { replace: true });
+    } catch (error) {
+      const err = error as ApiError;
+      notify({ tone: "fail", title: "Incident was not deleted", body: `${err.message} (${err.code})` });
+      setDeleting(false);
+      setConfirmDelete(false);
+    }
+  };
 
   return (
     <>
@@ -213,6 +233,7 @@ export default function IncidentDetail() {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button variant="danger" onClick={() => setConfirmDelete(true)} icon={<Icon.Trash size={15} />} disabled={deleting}>Delete incident</Button>
           <Button onClick={status.reload} icon={<Icon.Refresh size={15} />}>
             Refresh
           </Button>
@@ -221,6 +242,10 @@ export default function IncidentDetail() {
           </Button>
         </div>
       </section>
+
+      <ConfirmDialog open={confirmDelete} title="Delete this incident?" busy={deleting} onCancel={() => setConfirmDelete(false)} onConfirm={remove}>
+        This permanently deletes <Mono>{caseId}</Mono>, its report, evidence, agent runs and linked response requests. Queued or running investigations must finish before deletion. The source Wazuh alert is not changed.
+      </ConfirmDialog>
 
       {status.error && <ErrorState error={status.error} onRetry={status.reload} title={status.error.code === "CASE_NOT_FOUND" ? "Case not found" : "AI service unavailable"} />}
 

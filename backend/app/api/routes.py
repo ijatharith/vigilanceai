@@ -163,3 +163,30 @@ def get_stored_alert(
             "related": [_serialize(r, full=False) for r in related],
         },
     }
+
+
+@router.delete("/alerts/stored/{alert_id}")
+def delete_stored_alert(
+    alert_id: str = Path(..., min_length=1, max_length=200),
+    db: Session = Depends(get_db),
+):
+    alert = db.query(Alert).filter(Alert.alert_id == alert_id).first()
+    if alert is None:
+        return api_error("ALERT_NOT_FOUND", "No stored alert with that ID.", 404)
+    db.delete(alert)
+    db.commit()
+    record_audit(db, "alert.delete", resource=alert_id)
+    return {"success": True, "data": {"deleted": True, "alert_id": alert_id}}
+
+
+@router.delete("/alerts/stored")
+def delete_all_stored_alerts(
+    confirm: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    if not confirm:
+        return api_error("CONFIRMATION_REQUIRED", "Set confirm=true to delete all stored alerts.", 422)
+    count = db.query(Alert).delete(synchronize_session=False)
+    db.commit()
+    record_audit(db, "alerts.delete_all", resource="postgresql", context={"deleted": count})
+    return {"success": True, "data": {"deleted": count}}

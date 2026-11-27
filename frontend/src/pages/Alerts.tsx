@@ -5,6 +5,7 @@ import { CaseLink } from "../components/investigation";
 import {
   Badge,
   Button,
+  ConfirmDialog,
   Drawer,
   EmptyState,
   ErrorState,
@@ -26,7 +27,7 @@ import {
   rowButtonClass,
   tdClass,
 } from "../components/ui";
-import { ApiError, post, qs } from "../lib/api";
+import { api, ApiError, post, qs } from "../lib/api";
 import { useApp } from "../lib/appContext";
 import { formatDateTime } from "../lib/format";
 import type { CaseRow, DashboardStats, LiveAlert, StoredAlert, StoredAlertDetail, Submission } from "../lib/types";
@@ -57,11 +58,32 @@ function useInvestigate() {
   return { busy, run };
 }
 
-function StoredAlertDrawer({ alertId, cases, onClose }: { alertId: string | null; cases: Map<string, CaseRow>; onClose: () => void }) {
+function StoredAlertDrawer({ alertId, cases, onClose, onDeleted }: { alertId: string | null; cases: Map<string, CaseRow>; onClose: () => void; onDeleted: () => void }) {
   const detail = useApi<StoredAlertDetail>(alertId ? `/alerts/stored/${encodeURIComponent(alertId)}` : null);
   const { busy, run } = useInvestigate();
+  const { notify, reloadStats } = useApp();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const a = detail.data;
   const existing = alertId ? cases.get(alertId) : undefined;
+
+  const remove = async () => {
+    if (!alertId) return;
+    setDeleting(true);
+    try {
+      await api(`/alerts/stored/${encodeURIComponent(alertId)}`, { method: "DELETE" });
+      notify({ tone: "ok", title: "Stored alert deleted", body: "The PostgreSQL record was permanently removed. The Wazuh source alert was not changed." });
+      setConfirmDelete(false);
+      onClose();
+      onDeleted();
+      reloadStats();
+    } catch (error) {
+      const err = error as ApiError;
+      notify({ tone: "fail", title: "Alert was not deleted", body: `${err.message} (${err.code})` });
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <Drawer
@@ -71,6 +93,7 @@ function StoredAlertDrawer({ alertId, cases, onClose }: { alertId: string | null
       subtitle={<Mono>{alertId}</Mono>}
       footer={
         <>
+          <Button variant="danger" icon={<Icon.Trash size={15} />} disabled={!a || deleting} onClick={() => setConfirmDelete(true)}>Delete stored alert</Button>
           {existing && (
             <Link to={`/incidents/${existing.case_id}`} className="inline-flex min-h-10 items-center rounded-lg border border-line px-3.5 text-[13px] text-fg no-underline hover:bg-hover">
               Open {existing.case_id}
@@ -143,6 +166,9 @@ function StoredAlertDrawer({ alertId, cases, onClose }: { alertId: string | null
           </div>
         </>
       )}
+      <ConfirmDialog open={confirmDelete} title="Delete this stored alert?" busy={deleting} onCancel={() => setConfirmDelete(false)} onConfirm={remove}>
+        This permanently deletes <Mono>{alertId}</Mono> from PostgreSQL. It does not delete the original Wazuh event or an existing investigation.
+      </ConfirmDialog>
     </Drawer>
   );
 }
@@ -194,6 +220,8 @@ export default function Alerts() {
   const [ruleId, setRuleId] = useState(params.get("rule_id") ?? "");
   const [offset, setOffset] = useState(0);
   const [syncing, setSyncing] = useState(false);
+  const [confirmAll, setConfirmAll] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
   const [liveSel, setLiveSel] = useState<LiveAlert | null>(null);
   const selected = params.get("alert");
 
@@ -251,15 +279,34 @@ export default function Alerts() {
   const total = Number(stored.meta.total ?? 0);
   const filtersActive = !!(debouncedQ || severity || agentId || ruleId);
 
+  const deleteAll = async () => {
+    setDeletingAll(true);
+    try {
+      const result = await api<{ deleted: number }>("/alerts/stored?confirm=true", { method: "DELETE" });
+      notify({ tone: "ok", title: "Stored alerts deleted", body: `${result.data.deleted} PostgreSQL record${result.data.deleted === 1 ? "" : "s"} removed. Wazuh was not changed.` });
+      setConfirmAll(false);
+      openAlert(null);
+      setOffset(0);
+      stored.reload();
+      reloadStats();
+    } catch (error) {
+      const err = error as ApiError;
+      notify({ tone: "fail", title: "Alerts were not deleted", body: `${err.message} (${err.code})` });
+    } finally {
+      setDeletingAll(false);
+    }
+  };
+
   return (
     <>
       <PageHeader
         title="Security Alerts"
         subtitle="Search Wazuh alerts synced into PostgreSQL, or read the live Indexer feed. Open an alert to inspect it or hand it to the VIGIL agents."
         actions={
-          <Button variant="primary" icon={<Icon.Sync size={15} />} loading={syncing} onClick={sync}>
-            Sync from Wazuh
-          </Button>
+          <>
+            {source === "stored" && <Button variant="danger" icon={<Icon.Trash size={15} />} disabled={total === 0 || deletingAll} onClick={() => setConfirmAll(true)}>Delete all stored</Button>}
+            <Button variant="primary" icon={<Icon.Sync size={15} />} loading={syncing} onClick={sync}>Sync from Wazuh</Button>
+          </>
         }
       />
 
@@ -391,8 +438,11 @@ export default function Alerts() {
         </Panel>
       )}
 
-      <StoredAlertDrawer alertId={selected} cases={caseByAlert} onClose={() => openAlert(null)} />
+      <StoredAlertDrawer alertId={selected} cases={caseByAlert} onClose={() => openAlert(null)} onDeleted={stored.reload} />
       <LiveAlertDrawer alert={liveSel} onClose={() => setLiveSel(null)} />
+      <ConfirmDialog open={confirmAll} title="Delete all stored alerts?" busy={deletingAll} confirmLabel={`Delete ${total} alert${total === 1 ? "" : "s"}`} onCancel={() => setConfirmAll(false)} onConfirm={deleteAll}>
+        This permanently deletes every synced alert from PostgreSQL, including alerts outside the current filters. Wazuh events and existing investigations are not changed.
+      </ConfirmDialog>
     </>
   );
 }

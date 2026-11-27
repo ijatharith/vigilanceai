@@ -10,4 +10,5 @@ venv/
 .vigil-data/
 .tmpconfig/
 .tmpdata/
+.deploy/
 *.db

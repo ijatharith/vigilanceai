@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from vigil.api.auth import require_bearer
 from vigil.api.schemas import InvestigationStatus, InvestigationSubmission, SubmissionResponse
 from vigil.core.models import AlertEnvelope
-from vigil.core.database import IdempotencyConflict
+from vigil.core.database import CaseDeleteConflict, IdempotencyConflict
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_bearer)])
 
@@ -66,4 +66,19 @@ def get_report(case_id: str, request: Request):
         code = "report_unavailable" if case["status"] in {"failed", "cancelled"} else "report_not_ready"
         raise HTTPException(409, detail={"code": code, "status": case["status"]})
     return report
+
+
+@router.delete("/investigations/{case_id}", tags=["investigations"])
+def delete_investigation(case_id: str, request: Request):
+    store = request.app.state.registry.dependencies.store
+    try:
+        deleted = store.delete_case(case_id)
+    except CaseDeleteConflict as exc:
+        raise HTTPException(
+            409,
+            detail={"code": "case_running", "message": str(exc)},
+        ) from exc
+    if not deleted:
+        raise HTTPException(404, detail={"code": "case_not_found"})
+    return {"deleted": True, "case_id": case_id}
 

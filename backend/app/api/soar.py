@@ -178,6 +178,20 @@ async def retry_dispatch(request_id: str = Path(..., pattern=REQUEST_ID), db: Se
     return {"success": True, "data": _serialize(row)}
 
 
+@router.delete("/requests/{request_id}")
+def delete_request(request_id: str = Path(..., pattern=REQUEST_ID), db: Session = Depends(get_db)):
+    row = db.query(ResponseRequest).filter(ResponseRequest.request_id == request_id).first()
+    if row is None:
+        return api_error("RESPONSE_NOT_FOUND", "Response request not found.", 404)
+    if row.status == "dispatched":
+        return api_error("RESPONSE_IN_PROGRESS", "Wait for the n8n callback before deleting this request.", 409)
+    status = row.status
+    db.delete(row)
+    db.commit()
+    record_audit(db, "response.delete", resource=request_id, context={"status": status})
+    return {"success": True, "data": {"deleted": True, "request_id": request_id}}
+
+
 @router.post("/callback")
 def n8n_callback(body: CallbackRequest, request: Request, db: Session = Depends(get_db)):
     expected = settings.N8N_CALLBACK_TOKEN

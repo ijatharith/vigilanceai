@@ -8,7 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import Column, ForeignKey, Index, Integer, MetaData, Table, Text
-from sqlalchemy import and_, create_engine, insert, or_, select, text, update
+from sqlalchemy import and_, create_engine, delete, insert, or_, select, text, update
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.pool import StaticPool
 
@@ -20,6 +20,10 @@ def _now() -> str:
 
 
 class IdempotencyConflict(ValueError):
+    pass
+
+
+class CaseDeleteConflict(ValueError):
     pass
 
 
@@ -199,6 +203,27 @@ class VigilStore:
     def get_case(self, case_id: str) -> dict[str, Any] | None:
         with self.engine.connect() as conn:
             return self._dict(conn.execute(select(self.cases).where(self.cases.c.case_id == case_id)).first())
+
+    def delete_case(self, case_id: str) -> bool:
+        """Delete a finished case and all agent-owned records atomically."""
+        with self.engine.begin() as conn:
+            case = conn.execute(select(self.cases.c.case_id).where(self.cases.c.case_id == case_id)).first()
+            if not case:
+                return False
+            active = conn.execute(
+                select(self.jobs.c.job_id).where(
+                    and_(self.jobs.c.case_id == case_id, self.jobs.c.status.in_(["queued", "running"]))
+                ).limit(1)
+            ).first()
+            if active:
+                raise CaseDeleteConflict("queued or running investigations cannot be deleted")
+
+            run_ids = select(self.agent_runs.c.run_id).where(self.agent_runs.c.case_id == case_id)
+            conn.execute(delete(self.tool_calls).where(self.tool_calls.c.run_id.in_(run_ids)))
+            for table in (self.reports, self.delegations, self.memories, self.evidence, self.agent_runs, self.jobs):
+                conn.execute(delete(table).where(table.c.case_id == case_id))
+            conn.execute(delete(self.cases).where(self.cases.c.case_id == case_id))
+            return True
 
     def list_cases(self, limit: int = 50) -> list[dict[str, Any]]:
         stmt = select(self.cases.c.case_id, self.cases.c.alert_id, self.cases.c.status, self.cases.c.created_at, self.cases.c.updated_at).order_by(self.cases.c.created_at.desc()).limit(min(limit, 200))

@@ -20,17 +20,18 @@ class WazuhIndexer:
         return bool(self.base_url and WAZUH_INDEXER_USERNAME and WAZUH_INDEXER_PASSWORD)
 
     async def ping(self) -> dict:
-        """Cheap reachability check: the cluster root returns name and version."""
+        """Check authenticated read access without requiring cluster privileges."""
         if not self.configured:
             raise ValueError("Wazuh Indexer configuration is incomplete")
         async with httpx.AsyncClient(verify=WAZUH_INDEXER_VERIFY_SSL, timeout=5.0) as client:
-            response = await client.get(
-                f"{self.base_url}/",
+            response = await client.post(
+                f"{self.base_url}/wazuh-alerts-*/_search",
                 auth=httpx.BasicAuth(WAZUH_INDEXER_USERNAME, WAZUH_INDEXER_PASSWORD),
+                json={"size": 0, "track_total_hits": False},
             )
             response.raise_for_status()
             body = response.json()
-            return {"version": (body.get("version") or {}).get("number")}
+            return {"query_took_ms": body.get("took")}
 
     async def get_alerts(self, limit: int = 50):
 

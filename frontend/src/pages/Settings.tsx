@@ -45,6 +45,13 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
   const [saving, setSaving] = useState(false);
   const [probing, setProbing] = useState(false);
   const catalog = useApi<{ provider_id: string; models: ModelInfo[]; stale: boolean }>(`/ai/providers/${provider}/models`);
+  const selectedProvider = allProviders.find((item) => item.provider_id === provider);
+  const changed = provider !== agent.provider || model !== agent.model_id;
+
+  useEffect(() => {
+    setProvider(agent.provider || "offline");
+    setModel(agent.model_id || "");
+  }, [agent.provider, agent.model_id]);
 
   useEffect(() => {
     const models = catalog.data?.models ?? [];
@@ -85,7 +92,10 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
           <h3 className="m-0 text-[14px] font-semibold">{agent.display_name}</h3>
           <p className="m-0 mt-1 text-xs text-muted">{agent.purpose}</p>
         </div>
-        {agent.agent_id === "orchestrator" && <Badge tone="primary">Coordinates specialists</Badge>}
+        <div className="flex flex-wrap gap-2">
+          <Badge tone={changed ? "warn" : "ok"}>{changed ? "Unsaved selection" : "Saved"}</Badge>
+          {agent.agent_id === "orchestrator" && <Badge tone="primary">Coordinates specialists</Badge>}
+        </div>
       </div>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <Select label="Provider" value={provider} onChange={(value) => { setProvider(value); setModel(""); }} options={allProviders.map((item) => ({ value: item.provider_id, label: `${item.display_name}${item.configured ? "" : " (key missing)"}` }))} />
@@ -93,10 +103,13 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
       </div>
       {catalog.error && <ErrorState error={catalog.error} onRetry={catalog.reload} title="Model catalog unavailable" />}
       {catalog.data?.stale && <Notice tone="warn" title="Using cached catalog">The provider could not be reached, so the last successful model list is shown.</Notice>}
+      {selectedProvider && !selectedProvider.configured && provider !== "offline" && <Notice tone="warn" title="Provider key missing">Configure this provider's server-side API key before assigning its models.</Notice>}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="primary" loading={saving} disabled={!model || saving} onClick={save}>Save assignment</Button>
-        <Button size="sm" loading={probing} disabled={saving || probing || !model} onClick={probe}>Test tool calling</Button>
+        <Button size="sm" variant="primary" loading={saving} disabled={!model || saving || !changed || selectedProvider?.configured === false} onClick={save}>Save assignment</Button>
+        <Button size="sm" loading={probing} disabled={saving || probing || !model || changed} onClick={probe}>Test saved model</Button>
+        <Button size="sm" variant="ghost" disabled={catalog.loading} onClick={catalog.reload} icon={<Icon.Refresh size={14} />}>Refresh models</Button>
       </div>
+      {changed && <span className="text-[11px] text-subtle">Save this assignment before testing it. New agent runs read the latest saved assignment.</span>}
       <details className="text-xs text-muted">
         <summary className="cursor-pointer">Tools and skills</summary>
         <div className="mt-2 flex flex-wrap gap-1">{agent.tools.map((tool) => <Badge key={tool}>{tool}</Badge>)}</div>

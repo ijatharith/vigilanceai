@@ -233,8 +233,8 @@ services:
       - "1514:1514"
       - "1515:1515"
       - "514:514/udp"
-      # Windows commonly reserves 54977-55176 for Hyper-V/WSL services.
-      - "127.0.0.1:55200:55000"
+      # Host-side API port changed because Windows reserves 55200.
+      - "127.0.0.1:56000:55000"
     networks: [vigilance]
 
   wazuh.indexer:

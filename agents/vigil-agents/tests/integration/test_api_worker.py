@@ -34,3 +34,26 @@ def test_validation_and_health(registry):
     oversized = {"alert": {"description": "x" * (256 * 1024)}}
     assert client.post("/api/v1/investigations", json=oversized, headers=headers).status_code == 413
 
+
+def test_delete_rejects_active_case_then_removes_finished_case(registry):
+    client = TestClient(create_app(registry))
+    headers = {"Authorization": "Bearer test-token"}
+    submitted = client.post(
+        "/api/v1/investigations",
+        json={"alert": {"alert_id": "delete-me", "attack": "SSH", "ip": "192.0.2.10"}},
+        headers=headers,
+    )
+    case_id = submitted.json()["case_id"]
+
+    active = client.delete(f"/api/v1/investigations/{case_id}", headers=headers)
+    assert active.status_code == 409
+    assert active.json()["detail"]["code"] == "case_running"
+
+    assert asyncio.run(process_one(registry)) is True
+    deleted = client.delete(f"/api/v1/investigations/{case_id}", headers=headers)
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": True, "case_id": case_id}
+    assert client.get(f"/api/v1/investigations/{case_id}", headers=headers).status_code == 404
+    assert registry.dependencies.store.results_for_case(case_id) == []
+    assert registry.dependencies.store.get_report(case_id) is None
+

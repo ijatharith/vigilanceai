@@ -2,8 +2,8 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Icon } from "../components/icons";
 import { CaseLink } from "../components/investigation";
-import { AssessmentBadge, Badge, Button, EmptyState, ErrorState, LoadingRows, Notice, PageHeader, Panel, ReviewBadge, Select, SourceTag, TextInput } from "../components/ui";
-import { ApiError, post } from "../lib/api";
+import { AssessmentBadge, Badge, Button, ConfirmDialog, EmptyState, ErrorState, LoadingRows, Mono, Notice, PageHeader, Panel, ReviewBadge, Select, SourceTag, TextInput } from "../components/ui";
+import { api, ApiError, post } from "../lib/api";
 import { useApp } from "../lib/appContext";
 import { formatDateTime, formatRelative, humanize } from "../lib/format";
 import type { Recommendation, ResponseRequest } from "../lib/types";
@@ -27,6 +27,7 @@ export default function Soar() {
   const [target, setTarget] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ResponseRequest | null>(null);
 
   const pending = (requests.data ?? []).filter((item) => item.status === "pending_approval");
   const history = (requests.data ?? []).filter((item) => item.status !== "pending_approval");
@@ -55,12 +56,49 @@ export default function Soar() {
   const decide = async (requestId: string, decision: "approve" | "reject") => {
     setBusy(`${requestId}:${decision}`);
     try {
-      await post(`/soar/requests/${requestId}/decision`, { decision, note: "Decision recorded in the Vigilance website." });
-      notify({ tone: decision === "approve" ? "ok" : "info", title: decision === "approve" ? "Approved and dispatched" : "Request rejected", body: decision === "approve" ? "n8n received the allowlisted request. Check execution history for the result." : "No action was executed." });
+      const result = await post<ResponseRequest>(`/soar/requests/${requestId}/decision`, { decision, note: "Decision recorded in the Vigilance website." });
+      const dispatched = result.data.status === "dispatched";
+      notify({
+        tone: decision === "reject" ? "info" : dispatched ? "ok" : "fail",
+        title: decision === "reject" ? "Request rejected" : dispatched ? "Approved and dispatched" : "Approved, but not dispatched",
+        body: decision === "reject" ? "No action was executed." : dispatched ? "n8n accepted the allowlisted request. Check execution history for the result." : String(result.data.result.error ?? "n8n did not accept the request. You can retry it from execution history."),
+      });
       requests.reload();
     } catch (error) {
       const err = error as ApiError;
       notify({ tone: "fail", title: "Decision failed", body: `${err.message} (${err.code})` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const retry = async (requestId: string) => {
+    setBusy(`${requestId}:retry`);
+    try {
+      const result = await post<ResponseRequest>(`/soar/requests/${requestId}/dispatch`);
+      const dispatched = result.data.status === "dispatched";
+      notify({ tone: dispatched ? "ok" : "fail", title: dispatched ? "Request dispatched" : "Dispatch failed", body: dispatched ? "n8n accepted the request." : String(result.data.result.error ?? "n8n did not accept the request.") });
+      requests.reload();
+    } catch (error) {
+      const err = error as ApiError;
+      notify({ tone: "fail", title: "Retry failed", body: `${err.message} (${err.code})` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const remove = async () => {
+    if (!deleteTarget) return;
+    setBusy(`${deleteTarget.request_id}:delete`);
+    try {
+      await api(`/soar/requests/${deleteTarget.request_id}`, { method: "DELETE" });
+      notify({ tone: "ok", title: "Response request deleted", body: `${deleteTarget.request_id} was removed from PostgreSQL. Its audit events remain.` });
+      setDeleteTarget(null);
+      requests.reload();
+    } catch (error) {
+      const err = error as ApiError;
+      notify({ tone: "fail", title: "Request was not deleted", body: `${err.message} (${err.code})` });
+      setDeleteTarget(null);
     } finally {
       setBusy(null);
     }
@@ -79,7 +117,7 @@ export default function Soar() {
                 <li key={item.request_id} className="flex flex-col gap-3 rounded-lg border border-line p-4">
                   <div className="flex flex-wrap items-center gap-2"><CaseLink caseId={item.case_id} /><Badge tone="warn">{humanize(item.action_type)}</Badge>{item.dry_run && <Badge>Dry run</Badge>}<span className="ml-auto text-xs text-subtle">{formatRelative(item.created_at)}</span></div>
                   <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]"><span className="text-muted">Target</span><span className="font-mono">{item.target}</span><span className="text-muted">Reason</span><span>{item.reason}</span></div>
-                  <div className="flex flex-wrap gap-2"><Button size="sm" variant="primary" loading={busy === `${item.request_id}:approve`} disabled={!!busy} onClick={() => decide(item.request_id, "approve")} icon={<Icon.Check size={14} />}>Approve</Button><Button size="sm" variant="danger" loading={busy === `${item.request_id}:reject`} disabled={!!busy} onClick={() => decide(item.request_id, "reject")}>Reject</Button><Link to={`/incidents/${item.case_id}`} className="self-center text-xs text-accent no-underline hover:underline">Open case first</Link></div>
+                  <div className="flex flex-wrap gap-2"><Button size="sm" variant="primary" loading={busy === `${item.request_id}:approve`} disabled={!!busy} onClick={() => decide(item.request_id, "approve")} icon={<Icon.Check size={14} />}>Approve</Button><Button size="sm" variant="danger" loading={busy === `${item.request_id}:reject`} disabled={!!busy} onClick={() => decide(item.request_id, "reject")}>Reject</Button><Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setDeleteTarget(item)} icon={<Icon.Trash size={14} />}>Delete</Button><Link to={`/incidents/${item.case_id}`} className="self-center text-xs text-accent no-underline hover:underline">Open case first</Link></div>
                 </li>
               ))}</ul>
             ) : <EmptyState title="No requests need a decision" icon={<Icon.Check size={22} />}>Create a request from a reviewed recommendation when action is needed.</EmptyState>}
@@ -87,7 +125,7 @@ export default function Soar() {
 
           <Panel title="Execution history" description="Every decision and callback is stored in PostgreSQL and the audit log.">
             {!requests.settled ? <LoadingRows rows={4} /> : history.length ? <ul className="m-0 flex list-none flex-col gap-2 p-0">{history.map((item) => (
-              <li key={item.request_id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-3 text-[13px]"><Badge tone={item.status === "failed" || item.status === "rejected" ? "fail" : item.status === "dry_run_completed" || item.status === "succeeded" ? "ok" : "info"}>{humanize(item.status)}</Badge><span className="font-medium">{humanize(item.action_type)}</span><span className="font-mono text-muted">{item.target}</span><CaseLink caseId={item.case_id} /><span className="ml-auto text-xs text-subtle">{formatDateTime(item.completed_at ?? item.decided_at ?? item.created_at)}</span>{Object.keys(item.result).length > 0 && <details className="basis-full text-xs text-muted"><summary className="cursor-pointer">Execution details</summary><pre className="overflow-auto whitespace-pre-wrap">{JSON.stringify(item.result, null, 2)}</pre></details>}</li>
+              <li key={item.request_id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-3 text-[13px]"><Badge tone={item.status === "failed" || item.status === "rejected" ? "fail" : item.status === "dry_run_completed" || item.status === "succeeded" ? "ok" : "info"}>{humanize(item.status)}</Badge><span className="font-medium">{humanize(item.action_type)}</span><span className="font-mono text-muted">{item.target}</span><CaseLink caseId={item.case_id} /><span className="ml-auto text-xs text-subtle">{formatDateTime(item.completed_at ?? item.decided_at ?? item.created_at)}</span>{item.status === "approved" && <Button size="sm" loading={busy === `${item.request_id}:retry`} disabled={!!busy} onClick={() => retry(item.request_id)} icon={<Icon.Sync size={14} />}>Retry dispatch</Button>}<Button size="sm" variant="ghost" disabled={!!busy || item.status === "dispatched"} onClick={() => setDeleteTarget(item)} icon={<Icon.Trash size={14} />}>Delete</Button>{Object.keys(item.result).length > 0 && <details className="basis-full text-xs text-muted"><summary className="cursor-pointer">Execution details</summary><pre className="overflow-auto whitespace-pre-wrap">{JSON.stringify(item.result, null, 2)}</pre></details>}</li>
             ))}</ul> : <EmptyState title="No decisions yet">Approved, rejected and completed requests appear here.</EmptyState>}
           </Panel>
 
@@ -107,6 +145,9 @@ export default function Soar() {
           <p className="m-0 text-xs text-subtle">Creating a request does not execute it. Another explicit approval step is always required.</p>
         </Panel>
       </div>
+      <ConfirmDialog open={!!deleteTarget} title="Delete this response request?" busy={busy === `${deleteTarget?.request_id}:delete`} onCancel={() => setDeleteTarget(null)} onConfirm={remove}>
+        This permanently deletes <Mono>{deleteTarget?.request_id}</Mono> from PostgreSQL. Audit events remain append-only. Requests awaiting an n8n callback cannot be deleted.
+      </ConfirmDialog>
     </>
   );
 }

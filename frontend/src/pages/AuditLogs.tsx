@@ -24,8 +24,14 @@ import { useApi } from "../lib/useApi";
 const PAGE = 50;
 const ACTION_LABEL: Record<string, string> = {
   "alerts.sync": "Synced alerts from Wazuh",
+  "alert.delete": "Deleted stored alert",
+  "alerts.delete_all": "Deleted all stored alerts",
   "investigation.submit": "Started AI investigation",
   "investigation.review": "Reviewed AI findings",
+  "investigation.delete": "Deleted incident",
+  "ai.model.update": "Changed agent model",
+  "ai.model.probe": "Tested agent model",
+  "response.delete": "Deleted response request",
 };
 
 export default function AuditLogs() {

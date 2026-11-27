@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
-from app.database.models import Alert, InvestigationCase
+from app.database.models import Alert, InvestigationCase, ResponseRequest
 from app.integrations.vigil_agents import AgentsServiceError, vigil_agents
 from app.services.audit import record_audit
 
@@ -238,6 +238,35 @@ async def investigation_report(case_id: str = Path(..., pattern=CASE_ID_PATTERN)
         return _error(exc)
     _cache_status(db, case_id, status=data.get("status"), assessment=data.get("security_assessment"))
     return {"success": True, "data": data}
+
+
+@router.delete("/investigations/{case_id}")
+async def delete_investigation(
+    case_id: str = Path(..., pattern=CASE_ID_PATTERN),
+    db: Session = Depends(get_db),
+):
+    """Delete a finished incident from Vigilance and the agents store."""
+    row = db.query(InvestigationCase).filter(InvestigationCase.case_id == case_id).first()
+    if row is None:
+        return _error(AgentsServiceError("CASE_NOT_FOUND", "Investigation case not found.", 404))
+    try:
+        await vigil_agents.delete_case(case_id)
+    except AgentsServiceError as exc:
+        # A missing upstream copy should not prevent cleanup of the local row.
+        if exc.code != "CASE_NOT_FOUND":
+            record_audit(db, "investigation.delete", resource=case_id, result="failure", context={"code": exc.code})
+            return _error(exc)
+
+    response_count = db.query(ResponseRequest).filter(ResponseRequest.case_id == case_id).delete(synchronize_session=False)
+    db.delete(row)
+    db.commit()
+    record_audit(
+        db,
+        "investigation.delete",
+        resource=case_id,
+        context={"response_requests_deleted": response_count},
+    )
+    return {"success": True, "data": {"deleted": True, "case_id": case_id}}
 
 
 @router.post("/investigations/{case_id}/review")
