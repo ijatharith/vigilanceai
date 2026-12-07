@@ -81,7 +81,8 @@ class VigilAgentsClient:
             message = str(detail.get("message") or "Investigation case not found.")
             raise AgentsServiceError(code, message, 404)
         if resp.status_code == 409:
-            detail = _detail_code(resp)
+            detail_obj = _detail(resp)
+            detail = str(detail_obj.get("code") or "")
             msg = {
                 "report_not_ready": "The report is not ready yet.",
                 "report_unavailable": "The investigation ended without a report.",
@@ -89,6 +90,7 @@ class VigilAgentsClient:
                 "case_running": "A queued or running investigation cannot be deleted.",
                 "credential_rejected": "The provider rejected the API key or its model catalog could not be loaded.",
                 "model_catalog_unavailable": "The provider model catalog is unavailable.",
+                "model_probe_failed": str(detail_obj.get("message") or "The model capability probe failed."),
             }.get(detail, "The request conflicts with the investigation's current state.")
             raise AgentsServiceError(detail.upper() if detail else "CONFLICT", msg, 409)
         if resp.status_code == 413:
