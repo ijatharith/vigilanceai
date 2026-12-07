@@ -20,7 +20,7 @@ import {
   rowButtonClass,
   tdClass,
 } from "../components/ui";
-import { formatDateTime, formatRelative } from "../lib/format";
+import { formatDateTime, formatRelative, humanize } from "../lib/format";
 import { api, ApiError } from "../lib/api";
 import { useApp } from "../lib/appContext";
 import type { CaseRow } from "../lib/types";
@@ -89,7 +89,7 @@ export default function Incidents() {
         subtitle="Investigation cases run by the VIGIL agents (Orchestrator → Triage, Malware, Hunter). Each case needs an analyst decision; nothing is executed automatically."
         actions={
           <>
-            <Button onClick={cases.reload} icon={<Icon.Refresh size={15} />}>
+            <Button onClick={cases.reload} loading={cases.loading && cases.settled} icon={<Icon.Refresh size={15} />}>
               Refresh
             </Button>
             <Link to="/ai-analyst" className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-primary px-3.5 text-[13px] font-medium text-white no-underline hover:bg-primary-soft">
@@ -123,19 +123,19 @@ export default function Incidents() {
         ) : !cases.settled ? (
           <LoadingRows rows={6} />
         ) : shown.length ? (
-          <Table head={["Case", "Alert", "Alert severity", "Handling status", "AI run", "AI assessment", "Analyst review", "Opened", "Actions"]} minWidth="min-w-250">
+          <Table head={["Case", "Alert", "Severity", "Handling", "AI run", "Assessment", "Review", "Opened", ""]} minWidth="min-w-250">
             {shown.map((c) => (
-              <tr key={c.case_id} className={rowButtonClass} tabIndex={0} onClick={() => navigate(`/incidents/${c.case_id}`)} onKeyDown={(e) => e.key === "Enter" && navigate(`/incidents/${c.case_id}`)}>
-                <td className={tdClass}>
+              <tr key={c.case_id} className={rowButtonClass} tabIndex={0} onClick={() => navigate(`/incidents/${c.case_id}`)} onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && navigate(`/incidents/${c.case_id}`)}>
+                <td className={`${tdClass} whitespace-nowrap`}>
                   <Mono className="text-accent">{c.case_id}</Mono>
                 </td>
-                <td className={`${tdClass} max-w-90`}>
-                  <span className="line-clamp-2">{c.alert_summary ?? <span className="text-subtle">No description</span>}</span>
+                <td className={`${tdClass} max-w-88`}>
+                  <span className="line-clamp-2 font-medium">{c.alert_summary ?? <span className="text-subtle">No description</span>}</span>
                   {c.alert_id && <Mono className="block text-[11px] text-subtle">{c.alert_id}</Mono>}
                 </td>
                 <td className={tdClass}>{c.alert_level !== null ? <SeverityBadge level={c.alert_level} /> : <span className="text-xs text-subtle">—</span>}</td>
                 <td className={tdClass}>
-                  <Badge tone={c.lifecycle_status === "awaiting_review" ? "warn" : ["resolved", "closed"].includes(c.lifecycle_status) ? "ok" : "info"}>{c.lifecycle_status.replaceAll("_", " ")}</Badge>
+                  <Badge tone={c.lifecycle_status === "awaiting_review" ? "warn" : ["resolved", "closed"].includes(c.lifecycle_status) ? "ok" : "info"}>{humanize(c.lifecycle_status)}</Badge>
                   <span className="mt-1 block text-[11px] text-subtle">{ORIGIN[c.origin] ?? c.origin}</span>
                 </td>
                 <td className={tdClass}>
@@ -148,15 +148,16 @@ export default function Incidents() {
                 <td className={`${tdClass} whitespace-nowrap text-muted`} title={formatDateTime(c.created_at)}>
                   {formatRelative(c.created_at)}
                 </td>
-                <td className={tdClass}>
+                <td className={`${tdClass} text-right`}>
                   <Button
                     size="sm"
-                    variant="danger"
+                    variant="ghost"
+                    className="text-muted hover:bg-fail-bg/60 hover:text-fail"
                     icon={<Icon.Trash size={14} />}
                     onClick={(event) => { event.stopPropagation(); setDeleteTarget(c); }}
                     onKeyDown={(event) => event.stopPropagation()}
                     aria-label={`Delete ${c.case_id}`}
-                  >Delete</Button>
+                  />
                 </td>
               </tr>
             ))}

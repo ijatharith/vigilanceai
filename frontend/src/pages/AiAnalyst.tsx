@@ -38,24 +38,29 @@ function AgentRoster() {
       ) : !agents.settled ? (
         <LoadingRows rows={4} />
       ) : (
-        <ul className="m-0 flex list-none flex-col gap-3 p-0">
+        <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">
           {agents.data?.agents.map((a) => (
-            <li key={a.agent_id} className="flex flex-col gap-1.5 rounded-lg border border-line p-3">
+            <li key={a.agent_id} className="flex flex-col gap-1.5 py-3 first:pt-0 last:pb-0">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[13.5px] font-semibold">{a.display_name}</span>
                 {a.agent_id === "orchestrator" && <Badge tone="primary">Entry point</Badge>}
               </div>
               <span className="text-xs text-muted">{a.purpose}</span>
-              <Mono className="text-[11px] text-subtle">
+              <Mono className="break-all text-[11px] text-accent/90">
                 {a.provider === "offline" || !a.provider ? "Offline (deterministic)" : `${a.provider} · ${a.model_id}`}
               </Mono>
-              <div className="flex flex-wrap gap-1">
-                {a.tools.map((t) => (
-                  <span key={t} className="rounded bg-bg px-1.5 py-0.5 font-mono text-[10.5px] text-muted">
-                    {t}
-                  </span>
-                ))}
-              </div>
+              <details className="text-[11.5px] text-subtle">
+                <summary className="cursor-pointer select-none hover:text-muted">
+                  {a.tools.length} read-only tool{a.tools.length === 1 ? "" : "s"}
+                </summary>
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {a.tools.map((t) => (
+                    <span key={t} className="rounded bg-bg px-1.5 py-0.5 font-mono text-[10.5px] text-muted">
+                      {t}
+                    </span>
+                  ))}
+                </div>
+              </details>
             </li>
           ))}
         </ul>
@@ -86,7 +91,7 @@ function ActiveRun({ caseId }: { caseId: string }) {
             <AssessmentBadge value={r.security_assessment} />
             <SafetyBadges report={r} />
           </div>
-          <p className="m-0 text-[14px] leading-relaxed">{r.executive_summary}</p>
+          <p className="m-0 whitespace-pre-line text-[14px] leading-relaxed">{r.executive_summary}</p>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="flex flex-col gap-2">
               <SectionLabel>Missing information</SectionLabel>
@@ -200,7 +205,7 @@ export default function AiAnalyst() {
                     className={`flex w-full cursor-pointer flex-col items-start gap-1 rounded-lg border-0 px-2.5 py-2 text-left ${active === c.case_id ? "bg-elevated" : "bg-transparent hover:bg-hover/50"}`}
                   >
                     <span className="flex w-full items-center justify-between gap-2">
-                      <Mono className="text-[11.5px] text-accent">{c.case_id}</Mono>
+                      <Mono className="whitespace-nowrap text-[11.5px] text-accent">{c.case_id}</Mono>
                       <RunStatusBadge status={c.status} />
                     </span>
                     <span className="line-clamp-1 text-[12.5px] text-fg">{c.alert_summary ?? "Manual alert"}</span>
@@ -235,7 +240,7 @@ export default function AiAnalyst() {
                 ) : !alerts.settled ? (
                   <LoadingRows rows={4} />
                 ) : alerts.data?.length ? (
-                  <ul className="m-0 flex max-h-80 list-none flex-col gap-1 overflow-y-auto p-0" role="listbox" aria-label="Stored alerts">
+                  <ul className="m-0 flex max-h-96 list-none flex-col gap-1.5 overflow-y-auto pr-1 p-0" role="listbox" aria-label="Stored alerts">
                     {alerts.data.map((a) => (
                       <li key={a.alert_id} role="option" aria-selected={picked?.alert_id === a.alert_id}>
                         <button

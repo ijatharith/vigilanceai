@@ -27,7 +27,19 @@ export function useInvestigation(caseId: string | null) {
   const report = useApi<CaseReport>(caseId && s?.report_ready ? `/ai/investigations/${caseId}/report` : null);
   const meta = status.meta.case as CaseRow | null | undefined;
   const caseRow = meta && meta.case_id === caseId ? meta : null;
-  return { status: { ...status, data: s }, report, caseRow, finished, reportMissing: jobEnded && !!s && !s.report_ready };
+  const refresh = () => {
+    status.reload();
+    if (s?.report_ready) report.reload();
+  };
+  return {
+    status: { ...status, data: s },
+    report,
+    caseRow,
+    finished,
+    reportMissing: jobEnded && !!s && !s.report_ready,
+    refresh,
+    refreshing: status.loading || report.loading,
+  };
 }
 
 const AGENT_ORDER = ["orchestrator", "triage", "malware", "hunter"];
@@ -119,7 +131,7 @@ export function FindingsList({ facts }: { facts: ObservedFact[] }) {
               <Badge tone={tone}>{label}</Badge>
               {f.claims.length > 0 && <span className="text-[11px] text-subtle">{f.claims.length} machine-checked claim{f.claims.length === 1 ? "" : "s"}</span>}
             </div>
-            <p className="m-0 text-[13px] leading-relaxed">{f.statement}</p>
+            <p className="m-0 whitespace-pre-line text-[13px] leading-relaxed">{f.statement}</p>
             <EvidenceChips ids={f.evidence_ids} />
           </li>
         );
@@ -245,7 +257,7 @@ export function ToolCalls({ calls }: { calls: AgentResult["tool_calls"] }) {
 
 export function CaseLink({ caseId }: { caseId: string }) {
   return (
-    <Link to={`/incidents/${caseId}`} className="font-mono text-[12.5px] text-accent no-underline hover:underline">
+    <Link to={`/incidents/${caseId}`} className="whitespace-nowrap font-mono text-[12.5px] text-accent no-underline hover:underline">
       {caseId}
     </Link>
   );

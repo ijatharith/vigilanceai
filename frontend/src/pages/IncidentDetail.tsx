@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { Icon } from "../components/icons";
 import {
@@ -53,6 +53,13 @@ function LifecyclePanel({ caseRow, onDone }: { caseRow: CaseRow; onDone: () => v
   const [disposition, setDisposition] = useState<Disposition>(caseRow.disposition ?? "inconclusive");
   const [summary, setSummary] = useState(caseRow.resolution_summary ?? "");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setStatus(caseRow.lifecycle_status || "new");
+    setAssignedTo(caseRow.assigned_to ?? "");
+    setDisposition(caseRow.disposition ?? "inconclusive");
+    setSummary(caseRow.resolution_summary ?? "");
+  }, [caseRow.case_id, caseRow.lifecycle_status, caseRow.assigned_to, caseRow.disposition, caseRow.resolution_summary]);
 
   const save = async () => {
     setBusy(true);
@@ -182,7 +189,7 @@ export default function IncidentDetail() {
   const navigate = useNavigate();
   const { notify, reloadStats } = useApp();
   const valid = /^case-[0-9a-f]{12}$/.test(caseId);
-  const { status, report, caseRow, finished, reportMissing } = useInvestigation(valid ? caseId : null);
+  const { status, report, caseRow, finished, reportMissing, refresh, refreshing } = useInvestigation(valid ? caseId : null);
   const [specTab, setSpecTab] = useState<string>("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -233,12 +240,14 @@ export default function IncidentDetail() {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="danger" onClick={() => setConfirmDelete(true)} icon={<Icon.Trash size={15} />} disabled={deleting}>Delete incident</Button>
-          <Button onClick={status.reload} icon={<Icon.Refresh size={15} />}>
+          <Button onClick={refresh} loading={refreshing && status.settled} icon={<Icon.Refresh size={15} />}>
             Refresh
           </Button>
           <Button disabled={!r} onClick={() => r && downloadJson(`${caseId}-report.json`, r)} icon={<Icon.Download size={15} />}>
             Export JSON
+          </Button>
+          <Button variant="ghost" className="text-muted hover:bg-fail-bg/60 hover:text-fail" onClick={() => setConfirmDelete(true)} icon={<Icon.Trash size={15} />} disabled={deleting}>
+            Delete
           </Button>
         </div>
       </section>
@@ -258,7 +267,7 @@ export default function IncidentDetail() {
             ) : (
               <KeyValue
                 items={[
-                  ["Alert", caseRow?.alert_id ? <Mono>{caseRow.alert_id}</Mono> : "—"],
+                  ["Alert", caseRow?.alert_id ? <Link to={`/alerts?alert=${encodeURIComponent(caseRow.alert_id)}`} className="text-accent no-underline hover:underline"><Mono>{caseRow.alert_id}</Mono></Link> : "—"],
                   ["Alert severity", caseRow?.alert_level !== null && caseRow?.alert_level !== undefined ? <SeverityBadge level={caseRow.alert_level} /> : "—"],
                   ["Origin", humanize(caseRow?.origin)],
                   ["Opened", formatDateTime(s?.created_at ?? caseRow?.created_at)],
@@ -293,7 +302,7 @@ export default function IncidentDetail() {
           ) : (
             <>
               <Panel title="Executive summary" aside={<Badge tone="info">AI-generated</Badge>}>
-                <p className="m-0 text-[14px] leading-relaxed">{r.executive_summary}</p>
+                <p className="m-0 whitespace-pre-line text-[14px] leading-relaxed">{r.executive_summary}</p>
               </Panel>
               <Evidence report={r} />
               {specialists.length > 0 && (
@@ -333,8 +342,8 @@ export default function IncidentDetail() {
                     <Badge tone="warn">Recommended · not executed</Badge>
                   </div>
                   <BulletList items={r.next_steps} empty="No next steps proposed." marker="→" />
-                  <Link to="/soar" className="pt-1 text-[13px] text-accent no-underline hover:underline">
-                    Review response options →
+                  <Link to={`/soar?case_id=${encodeURIComponent(caseId)}`} className="pt-1 text-[13px] font-medium text-accent no-underline hover:underline">
+                    Create SOAR approval request →
                   </Link>
                 </div>
                 <p className="m-0 text-[11.5px] text-subtle">Confidence is expressed qualitatively by the agents. Findings require analyst validation before any action.</p>

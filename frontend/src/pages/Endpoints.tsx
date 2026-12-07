@@ -38,16 +38,17 @@ export default function Endpoints() {
   const items = agents.data?.data.affected_items ?? [];
   const alertCount = (id: string) => stats.data?.alerts_by_agent.find((a) => a.agent_id === id)?.count ?? 0;
   const count = (s: string) => items.filter((a) => a.status === s).length;
+  const otherCount = items.filter((a) => a.status !== "active" && a.status !== "disconnected").length;
   const shown = items.filter((a) => (filter === "all" ? true : filter === "other" ? a.status !== "active" && a.status !== "disconnected" : a.status === filter));
+  const refresh = () => { agents.reload(); stats.reload(); };
 
   return (
     <>
       <PageHeader
         title="Endpoints"
         subtitle="Wazuh agent inventory from the Wazuh Manager API. Read-only: Vigilance does not manage, restart or isolate agents."
-        tags={<SourceTag kind="live">Live · Wazuh Manager</SourceTag>}
         actions={
-          <Button onClick={agents.reload} loading={agents.loading && agents.settled} icon={<Icon.Refresh size={15} />}>
+          <Button onClick={refresh} loading={(agents.loading || stats.loading) && agents.settled} icon={<Icon.Refresh size={15} />}>
             Refresh
           </Button>
         }
@@ -64,10 +65,10 @@ export default function Endpoints() {
         value={filter}
         onChange={setFilter}
         tabs={[
-          { value: "all", label: "All" },
-          { value: "active", label: "Active" },
-          { value: "disconnected", label: "Disconnected" },
-          { value: "other", label: "Other" },
+          { value: "all", label: `All (${items.length})` },
+          { value: "active", label: `Active (${count("active")})` },
+          { value: "disconnected", label: `Disconnected (${count("disconnected")})` },
+          { value: "other", label: `Other (${otherCount})` },
         ]}
       />
 

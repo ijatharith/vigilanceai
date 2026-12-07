@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { useApp } from "../lib/appContext";
 import { formatRelative } from "../lib/format";
 import { Icon } from "./icons";
@@ -104,29 +104,47 @@ function Sidebar({ collapsed, onToggle, mobileOpen, onNavigate }: { collapsed: b
 }
 
 function HealthIndicator() {
-  const { health, healthError, reloadHealth } = useApp();
+  const { health, healthError, healthLoading, reloadHealth } = useApp();
   const [open, setOpen] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
   const overall = healthError ? "down" : health?.overall;
   const label = !overall ? "Checking…" : overall === "healthy" ? "All systems connected" : overall === "degraded" ? "Partially connected" : "Disconnected";
   const dot = !overall ? "bg-subtle" : overall === "healthy" ? "bg-ok" : overall === "degraded" ? "bg-warn" : "bg-fail";
 
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
   return (
-    <div className="relative">
+    <div ref={boxRef} className="relative">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-full border border-line bg-surface px-3 text-xs text-muted hover:text-fg"
+        aria-haspopup="dialog"
+        className="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-full border border-line bg-surface px-3 text-xs text-muted transition-colors duration-150 hover:border-subtle hover:text-fg"
       >
         <span className={`size-2 rounded-full ${dot}`} aria-hidden="true" />
         <span className="hidden sm:inline">{label}</span>
         <span className="sm:hidden">Health</span>
       </button>
       {open && (
-        <div className="absolute right-0 top-11 z-50 flex w-80 flex-col gap-3 rounded-xl border border-line bg-elevated p-4 shadow-2xl">
+        <div role="dialog" aria-label="Integration health" className="absolute right-0 top-11 z-50 flex w-80 flex-col gap-3 rounded-xl border border-line bg-elevated p-4 shadow-2xl">
           <div className="flex items-center justify-between">
             <span className="text-[13px] font-semibold">Integration health</span>
-            <Button size="sm" variant="ghost" onClick={reloadHealth} icon={<Icon.Refresh size={14} />}>
+            <Button size="sm" variant="ghost" loading={healthLoading && !!health} onClick={reloadHealth} icon={<Icon.Refresh size={14} />}>
               Recheck
             </Button>
           </div>
@@ -189,19 +207,24 @@ function TopBar({ onMenu }: { onMenu: () => void }) {
   };
 
   return (
-    <header className="sticky top-0 z-20 flex min-h-16 flex-wrap items-center gap-3 border-b border-line bg-bg/95 px-4 py-2.5 backdrop-blur sm:px-7">
+    <header className="sticky top-0 z-20 flex min-h-16 flex-wrap items-center gap-3 border-b border-line bg-bg/95 px-4 py-2.5 backdrop-blur sm:px-6 lg:px-8">
       <Button variant="ghost" size="sm" className="lg:hidden" onClick={onMenu} aria-label="Open navigation" icon={<Icon.Menu />} />
       <nav aria-label="Breadcrumb" className="min-w-0 flex-1 truncate text-[13px] text-muted">
-        <span>Vigilance</span>
-        {parts.map((p, i) => (
-          <span key={i}>
-            <span aria-hidden="true" className="px-1.5 text-subtle">/</span>
-            <span className={i === parts.length - 1 ? "text-fg" : ""}>{CRUMBS[p] ?? (p.startsWith("case-") ? <Mono>{p}</Mono> : p)}</span>
-          </span>
-        ))}
+        <Link to="/dashboard" className="text-muted no-underline hover:text-fg">Vigilance</Link>
+        {parts.map((p, i) => {
+          const isLast = i === parts.length - 1;
+          const label = CRUMBS[p] ?? (p.startsWith("case-") ? <Mono>{p}</Mono> : p);
+          const to = `/${parts.slice(0, i + 1).join("/")}`;
+          return (
+            <span key={to}>
+              <span aria-hidden="true" className="px-1.5 text-subtle">/</span>
+              {isLast ? <span className="font-medium text-fg">{label}</span> : <Link to={to} className="text-muted no-underline hover:text-fg">{label}</Link>}
+            </span>
+          );
+        })}
       </nav>
-      <form onSubmit={submit} role="search" className="order-last flex w-full items-center gap-2 rounded-lg border border-line bg-surface px-3 sm:order-none sm:w-72">
-        <Icon.Search size={15} className="text-subtle" />
+      <form onSubmit={submit} role="search" className="order-last flex w-full items-center gap-2 rounded-lg border border-line bg-surface px-3 transition-colors duration-150 focus-within:border-accent sm:order-none sm:w-72">
+        <Icon.Search size={15} className="flex-none text-subtle" />
         <input
           value={q}
           onChange={(e) => setQ(e.target.value)}
@@ -212,7 +235,7 @@ function TopBar({ onMenu }: { onMenu: () => void }) {
       </form>
       {stats?.latest_alert_at && (
         <span className="hidden text-xs text-subtle xl:inline" title="Timestamp of the newest alert stored in PostgreSQL">
-          Newest stored alert {formatRelative(stats.latest_alert_at)}
+          Newest alert {formatRelative(stats.latest_alert_at)}
         </span>
       )}
       <HealthIndicator />
@@ -259,18 +282,21 @@ export function Layout() {
   }, [collapsed]);
 
   useEffect(() => {
-    // Block body: newer browsers return a Promise from scrollTo, which React
-    // would otherwise treat as an effect cleanup.
     window.scrollTo(0, 0);
+    const parts = pathname.split("/").filter(Boolean);
+    const last = parts[parts.length - 1];
+    const pageTitle = last ? (CRUMBS[last] ?? last) : "Overview";
+    document.title = `${pageTitle} | Vigilance`;
   }, [pathname]);
 
   return (
     <div className="flex min-h-screen">
+      <a href="#main-content" className="skip-link">Skip to main content</a>
       <Sidebar collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} mobileOpen={mobileOpen} onNavigate={() => setMobileOpen(false)} />
       {mobileOpen && <div className="fixed inset-0 z-20 bg-black/50 lg:hidden" onClick={() => setMobileOpen(false)} aria-hidden="true" />}
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar onMenu={() => setMobileOpen(true)} />
-        <main className="mx-auto flex w-full max-w-400 flex-col gap-6 px-4 pb-14 pt-7 sm:px-7">
+        <main id="main-content" tabIndex={-1} className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 px-4 pb-12 pt-6 outline-none sm:px-6 lg:px-8">
           <Outlet />
         </main>
       </div>

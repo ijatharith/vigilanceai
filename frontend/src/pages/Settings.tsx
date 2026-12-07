@@ -104,6 +104,27 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
     }
   };
 
+  const removeCredential = async () => {
+    if (provider === "offline") return;
+    setCredentialBusy(true);
+    try {
+      const res = await api<{ provider_id: string; configured: boolean }>(`/ai/providers/${provider}/credential`, { method: "DELETE" });
+      setApiKey("");
+      setCredentialReady(res.data.configured);
+      notify({
+        tone: "info",
+        title: "UI credential removed",
+        body: res.data.configured ? "Provider still falls back to an environment API key in .env." : "Provider key cleared.",
+      });
+      onSaved();
+    } catch (error) {
+      const err = error as ApiError;
+      notify({ tone: "fail", title: "Could not remove key", body: `${err.message} (${err.code})` });
+    } finally {
+      setCredentialBusy(false);
+    }
+  };
+
   const save = async () => {
     setSaving(true);
     try {
@@ -149,7 +170,12 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
       ) : (
         <div className="flex flex-wrap items-end gap-2">
           <TextInput label={credentialReady ? "2. API key (enter a new key to replace it)" : "2. API key"} type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={credentialReady ? "Configured on server" : "Paste provider API key"} className="min-w-60 flex-1" />
-          <Button loading={credentialBusy} disabled={!apiKey.trim()} onClick={saveCredential}>{credentialReady ? "Replace key & reload models" : "Connect & load models"}</Button>
+          <Button loading={credentialBusy} disabled={!apiKey.trim()} onClick={saveCredential}>{credentialReady ? "Replace key" : "Connect & load"}</Button>
+          {credentialReady && (
+            <Button variant="ghost" className="text-muted hover:bg-fail-bg/60 hover:text-fail" disabled={credentialBusy} onClick={removeCredential}>
+              Remove UI key
+            </Button>
+          )}
         </div>
       )}
       {!credentialReady && provider !== "offline" ? (

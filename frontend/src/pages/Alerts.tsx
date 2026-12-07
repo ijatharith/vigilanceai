@@ -58,7 +58,19 @@ function useInvestigate() {
   return { busy, run };
 }
 
-function StoredAlertDrawer({ alertId, cases, onClose, onDeleted }: { alertId: string | null; cases: Map<string, CaseRow>; onClose: () => void; onDeleted: () => void }) {
+function StoredAlertDrawer({
+  alertId,
+  cases,
+  onClose,
+  onSelect,
+  onDeleted,
+}: {
+  alertId: string | null;
+  cases: Map<string, CaseRow>;
+  onClose: () => void;
+  onSelect: (id: string) => void;
+  onDeleted: () => void;
+}) {
   const detail = useApi<StoredAlertDetail>(alertId ? `/alerts/stored/${encodeURIComponent(alertId)}` : null);
   const { busy, run } = useInvestigate();
   const { notify, reloadStats } = useApp();
@@ -151,12 +163,18 @@ function StoredAlertDrawer({ alertId, cases, onClose, onDeleted }: { alertId: st
           <div className="flex flex-col gap-2">
             <SectionLabel>Related alerts (same rule)</SectionLabel>
             {a.related.length ? (
-              <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+              <ul className="m-0 flex list-none flex-col gap-1 p-0">
                 {a.related.map((r) => (
-                  <li key={r.alert_id} className="flex flex-wrap items-center gap-2 text-[13px]">
-                    <Mono className="text-muted">{formatDateTime(r.timestamp)}</Mono>
-                    <span>{r.agent_name}</span>
-                    <Mono className="text-subtle">{r.alert_id}</Mono>
+                  <li key={r.alert_id}>
+                    <button
+                      type="button"
+                      onClick={() => onSelect(r.alert_id)}
+                      className="flex w-full cursor-pointer flex-wrap items-center gap-2 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-[13px] text-fg transition-colors duration-150 hover:bg-hover/50"
+                    >
+                      <Mono className="text-muted">{formatDateTime(r.timestamp)}</Mono>
+                      <span>{r.agent_name}</span>
+                      <Mono className="ml-auto text-accent">{r.alert_id}</Mono>
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -213,9 +231,10 @@ function LiveAlertDrawer({ alert, onClose }: { alert: LiveAlert | null; onClose:
 export default function Alerts() {
   const [params, setParams] = useSearchParams();
   const { notify, reloadStats } = useApp();
+  const validSev = (v: string | null): Sev => (v === "critical" || v === "high" || v === "medium" || v === "low" ? v : "");
   const [source, setSource] = useState<Source>("stored");
   const [q, setQ] = useState(params.get("q") ?? "");
-  const [severity, setSeverity] = useState<Sev>("");
+  const [severity, setSeverity] = useState<Sev>(validSev(params.get("severity")));
   const [agentId, setAgentId] = useState(params.get("agent_id") ?? "");
   const [ruleId, setRuleId] = useState(params.get("rule_id") ?? "");
   const [offset, setOffset] = useState(0);
@@ -225,10 +244,16 @@ export default function Alerts() {
   const [liveSel, setLiveSel] = useState<LiveAlert | null>(null);
   const selected = params.get("alert");
 
-  // Keep the global-search term in sync when navigating here again.
+  // Keep URL query filters in sync when navigating from Overview, Endpoints, or Global Search.
   useEffect(() => {
     const term = params.get("q");
+    const sev = params.get("severity");
+    const ag = params.get("agent_id");
+    const rule = params.get("rule_id");
     if (term !== null) setQ(term);
+    if (sev !== null) setSeverity(validSev(sev));
+    if (ag !== null) setAgentId(ag);
+    if (rule !== null) setRuleId(rule);
   }, [params]);
 
   const [debouncedQ, setDebouncedQ] = useState(q);
@@ -301,10 +326,19 @@ export default function Alerts() {
     <>
       <PageHeader
         title="Security Alerts"
-        subtitle="Search Wazuh alerts synced into PostgreSQL, or read the live Indexer feed. Open an alert to inspect it or hand it to the VIGIL agents."
+        subtitle="Search Wazuh alerts synced into PostgreSQL, or inspect the live Indexer feed."
         actions={
           <>
-            {source === "stored" && <Button variant="danger" icon={<Icon.Trash size={15} />} disabled={total === 0 || deletingAll} onClick={() => setConfirmAll(true)}>Delete all stored</Button>}
+            {source === "live" && (
+              <Button onClick={live.reload} loading={live.loading && live.settled} icon={<Icon.Refresh size={15} />}>
+                Refresh live
+              </Button>
+            )}
+            {source === "stored" && (
+              <Button variant="ghost" className="text-muted hover:bg-fail-bg/60 hover:text-fail" icon={<Icon.Trash size={15} />} disabled={total === 0 || deletingAll} onClick={() => setConfirmAll(true)}>
+                Delete all
+              </Button>
+            )}
             <Button variant="primary" icon={<Icon.Sync size={15} />} loading={syncing} onClick={sync}>Sync from Wazuh</Button>
           </>
         }
@@ -438,7 +472,7 @@ export default function Alerts() {
         </Panel>
       )}
 
-      <StoredAlertDrawer alertId={selected} cases={caseByAlert} onClose={() => openAlert(null)} onDeleted={stored.reload} />
+      <StoredAlertDrawer alertId={selected} cases={caseByAlert} onClose={() => openAlert(null)} onSelect={openAlert} onDeleted={() => { stored.reload(); cases.reload(); }} />
       <LiveAlertDrawer alert={liveSel} onClose={() => setLiveSel(null)} />
       <ConfirmDialog open={confirmAll} title="Delete all stored alerts?" busy={deletingAll} confirmLabel={`Delete ${total} alert${total === 1 ? "" : "s"}`} onCancel={() => setConfirmAll(false)} onConfirm={deleteAll}>
         This permanently deletes every synced alert from PostgreSQL, including alerts outside the current filters. Wazuh events and existing investigations are not changed.
