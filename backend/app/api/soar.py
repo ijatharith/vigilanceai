@@ -85,6 +85,11 @@ async def _dispatch(row: ResponseRequest, db: Session) -> None:
         row.result = {"error": "n8n webhook is not configured"}
         db.commit()
         return
+    # Mark dispatched before calling n8n so synchronous (lastNode) callbacks pass
+    # the state check and are not overwritten when the webhook HTTP call returns.
+    row.status = "dispatched"
+    row.dispatched_at = datetime.now(timezone.utc)
+    db.commit()
     payload = {
         "request_id": row.request_id,
         "case_id": row.case_id,
@@ -99,14 +104,18 @@ async def _dispatch(row: ResponseRequest, db: Session) -> None:
             response = await client.post(settings.N8N_WEBHOOK_URL, json=payload, headers={"Authorization": f"Bearer {settings.N8N_WEBHOOK_TOKEN}"})
             if response.status_code not in {200, 201, 202}:
                 raise RuntimeError(f"n8n returned {response.status_code}")
-        row.status = "dispatched"
-        row.dispatched_at = datetime.now(timezone.utc)
-        row.result = {"accepted_by_n8n": True}
-        db.commit()
+        db.refresh(row)
+        if row.status == "dispatched":
+            row.result = {"accepted_by_n8n": True}
+            db.commit()
         record_audit(db, "response.dispatch", resource=row.request_id, context={"action_type": row.action_type, "dry_run": row.dry_run})
     except (httpx.HTTPError, RuntimeError) as exc:
-        row.result = {"error": "n8n did not accept the request", "error_type": type(exc).__name__}
-        db.commit()
+        db.refresh(row)
+        if row.status == "dispatched":
+            row.status = "approved"
+            row.dispatched_at = None
+            row.result = {"error": "n8n did not accept the request", "error_type": type(exc).__name__}
+            db.commit()
         record_audit(db, "response.dispatch", resource=row.request_id, result="failure", context={"error_type": type(exc).__name__})
 
 
@@ -203,6 +212,8 @@ def n8n_callback(body: CallbackRequest, request: Request, db: Session = Depends(
         return api_error("RESPONSE_NOT_FOUND", "Response request not found.", 404)
     if row.status in {"succeeded", "failed", "dry_run_completed"}:
         return {"success": True, "data": _serialize(row), "meta": {"duplicate": True}}
+    if row.status != "dispatched":
+        return api_error("RESPONSE_NOT_DISPATCHED", "Only a dispatched response request can be completed.", 409)
     row.status = body.status
     row.execution_id = body.execution_id
     row.result = body.result

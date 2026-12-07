@@ -180,10 +180,10 @@ class AgentRuntime:
                 names.append("search_by_indicator")
             if context.scope.hosts and "search_events" in available:
                 names.append("search_events")
-            alert_text = f"{context.alert.normalized_fields} {context.alert.original_alert}".lower()
-            justified = any(term in alert_text for term in ("malware", "ransom", "trojan", "virus", "yara", "rootkit", "webshell", "backdoor"))
-            if context.scope.indicators and justified and "lookup_hash_reputation" in available:
-                names.append("lookup_hash_reputation")
+            if context.scope.indicators and "lookup_hash_reputation" in available:
+                from vigil.agents.malware.tools import should_enrich_hash
+                if should_enrich_hash(context, context.scope.indicators[0]):
+                    names.append("lookup_hash_reputation")
         elif context.agent_id == "hunter":
             names = [name for name in ("hunt_authentication_trends", "hunt_cross_host_indicator", "get_event_timeline") if name in available]
         return [(name, available[name].default_arguments(context)) for name in names]

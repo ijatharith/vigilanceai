@@ -314,7 +314,7 @@ export default function AiAnalyst() {
             <ActiveRun key={active} caseId={active} />
           ) : (
             <Notice title="Structured investigations only">
-              The dashboard runs evidence-based investigations through the agents API. Free-form chat with the agents is available in the terminal with <Mono>vigil chat</Mono>.
+              The dashboard runs bounded, read-only investigations through the agents API and worker. Pick a stored alert, paste JSON, or run a sample alert above to generate an evidence-grounded case report.
             </Notice>
           )}
         </div>

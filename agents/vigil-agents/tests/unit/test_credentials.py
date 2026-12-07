@@ -1,7 +1,9 @@
+import os
+
 from vigil.llm.credentials import CredentialStore
 
 
-def test_provider_keys_are_environment_only(monkeypatch):
+def test_provider_keys_fall_back_to_environment(monkeypatch):
     monkeypatch.setenv("VIGIL_OPENAI_API_KEY", "environment-secret")
     credentials = CredentialStore()
     assert credentials.get("openai") == "environment-secret"
@@ -14,3 +16,14 @@ def test_missing_provider_key_is_reported_without_storage(monkeypatch):
     credentials = CredentialStore()
     assert credentials.get("openai") is None
     assert credentials.configured("openai") is False
+
+
+def test_ui_managed_provider_key_is_persistent_and_write_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIGIL_OPENAI_API_KEY", "environment-secret")
+    path = tmp_path / "provider-credentials.json"
+    CredentialStore(path).set("openai", "ui-managed-secret")
+    assert CredentialStore(path).get("openai") == "ui-managed-secret"
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
+    CredentialStore(path).remove("openai")
+    assert CredentialStore(path).get("openai") == "environment-secret"

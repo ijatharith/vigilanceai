@@ -41,14 +41,14 @@ export default function Incidents() {
   const [filter, setFilter] = useState<Filter>("all");
   const [deleteTarget, setDeleteTarget] = useState<CaseRow | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const anyActive = (rows?: CaseRow[]) => rows?.some((r) => !["resolved", "closed"].includes(r.lifecycle_status));
+  const anyActive = (rows?: CaseRow[]) => rows?.some((r) => !TERMINAL.has(r.status));
   const cases = useApi<CaseRow[]>("/ai/investigations?limit=200", { interval: 10_000 });
   const rows = cases.data ?? [];
 
   const counts = useMemo(
     () => ({
       all: rows.length,
-      active: rows.filter((r) => !["resolved", "closed"].includes(r.lifecycle_status)).length,
+      active: rows.filter((r) => !TERMINAL.has(r.status)).length,
       review: rows.filter((r) => r.lifecycle_status === "awaiting_review").length,
       reviewed: rows.filter((r) => ["resolved", "closed"].includes(r.lifecycle_status)).length,
       failed: rows.filter((r) => r.status === "failed" || r.status === "cancelled").length,
@@ -57,7 +57,7 @@ export default function Incidents() {
   );
 
   const shown = rows.filter((r) => {
-    if (filter === "active") return !["resolved", "closed"].includes(r.lifecycle_status);
+    if (filter === "active") return !TERMINAL.has(r.status);
     if (filter === "review") return r.lifecycle_status === "awaiting_review";
     if (filter === "reviewed") return ["resolved", "closed"].includes(r.lifecycle_status);
     if (filter === "failed") return r.status === "failed" || r.status === "cancelled";

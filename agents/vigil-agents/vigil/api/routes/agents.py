@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from vigil.api.auth import require_bearer
 from vigil.llm.model_catalog import ModelCatalogError
@@ -19,6 +19,10 @@ class ModelAssignment(BaseModel):
         if not value or any(ord(char) < 32 for char in value):
             raise ValueError("value contains unsupported characters")
         return value
+
+
+class ProviderCredential(BaseModel):
+    api_key: SecretStr = Field(min_length=8, max_length=10_000)
 
 
 @router.get("/agents", tags=["agents"])
@@ -73,6 +77,35 @@ async def provider_models(
         "models": [{"model_id": model.model_id, "display_name": model.display_name} for model in models],
         "stale": stale,
     }
+
+
+@router.put("/providers/{provider_id}/credential", tags=["models"])
+async def configure_provider(provider_id: str, body: ProviderCredential, request: Request):
+    if provider_id not in PROVIDERS:
+        raise HTTPException(404, detail={"code": "provider_not_found", "message": "Unknown model provider."})
+    try:
+        models, stale = await request.app.state.registry.dependencies.model_manager.configure_provider(
+            provider_id, body.api_key.get_secret_value()
+        )
+    except ValueError as exc:
+        raise HTTPException(422, detail={"code": "invalid_credential", "message": str(exc)}) from exc
+    except ModelCatalogError as exc:
+        raise HTTPException(409, detail={"code": "credential_rejected", "message": str(exc)}) from exc
+    return {
+        "provider_id": provider_id,
+        "configured": True,
+        "models": [{"model_id": model.model_id, "display_name": model.display_name} for model in models],
+        "stale": stale,
+    }
+
+
+@router.delete("/providers/{provider_id}/credential", tags=["models"])
+def remove_provider_credential(provider_id: str, request: Request):
+    if provider_id not in PROVIDERS:
+        raise HTTPException(404, detail={"code": "provider_not_found", "message": "Unknown model provider."})
+    manager = request.app.state.registry.dependencies.model_manager
+    manager.credentials.remove(provider_id)
+    return {"provider_id": provider_id, "configured": manager.credentials.configured(provider_id)}
 
 
 @router.put("/agents/{agent_id}/model", tags=["models"])

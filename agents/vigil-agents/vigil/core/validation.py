@@ -32,7 +32,10 @@ class EvidenceValidator:
                         f"unsupported claim for {claim.evidence_id}: {claim.field_path} "
                         f"{claim.operator} {claim.expected_value!r} (actual {actual!r})"
                     )
-        text = " ".join(f.statement.lower() for f in result.observed_facts)
+        text = " ".join(
+            [f.statement.lower() for f in result.observed_facts]
+            + ([result.narrative.lower()] if result.narrative else [])
+        )
         for phrase in self.forbidden_claims:
             if phrase in text:
                 errors.append(f"unsupported prohibited claim: {phrase}")

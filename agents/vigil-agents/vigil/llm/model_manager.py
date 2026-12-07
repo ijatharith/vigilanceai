@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from vigil.llm.adapter import OpenAICompatibleAdapter
 from vigil.llm.credentials import CredentialStore
-from vigil.llm.model_catalog import ModelCatalog
+from vigil.llm.model_catalog import ModelCatalog, ModelCatalogError
 from vigil.llm.provider_registry import get_provider
 
 
 class ModelManager:
     def __init__(self, store, cache_dir) -> None:
         self.store = store
-        self.credentials = CredentialStore()
+        self.credentials = CredentialStore(cache_dir.parent / "provider-credentials.json")
         self.catalog = ModelCatalog(cache_dir)
 
     def assignment(self, agent_id: str) -> tuple[str, str]:
@@ -32,6 +32,19 @@ class ModelManager:
         if not key:
             raise RuntimeError(f"missing API key for {provider_id}")
         return await self.catalog.fetch(get_provider(provider_id), key, refresh=refresh, transport=transport)
+
+    async def configure_provider(self, provider_id: str, api_key: str, *, transport=None):
+        provider = get_provider(provider_id)
+        value = api_key.strip()
+        if len(value) < 8 or len(value) > 10_000 or any(ord(char) < 32 for char in value):
+            raise ValueError("API key format is invalid")
+        # Validate the replacement before persisting it, so a mistyped key
+        # cannot overwrite a working credential.
+        models, stale = await self.catalog.fetch(provider, value, refresh=True, transport=transport)
+        if stale:
+            raise ModelCatalogError("provider is unavailable; API key was not changed")
+        self.credentials.set(provider_id, value)
+        return models, stale
 
     def adapter_for(self, agent_id: str):
         provider_id, model_id = self.assignment(agent_id)

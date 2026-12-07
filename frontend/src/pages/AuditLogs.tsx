@@ -31,6 +31,13 @@ const ACTION_LABEL: Record<string, string> = {
   "investigation.delete": "Deleted incident",
   "ai.model.update": "Changed agent model",
   "ai.model.probe": "Tested agent model",
+  "ai.provider.configure": "Configured AI provider key",
+  "ai.provider.remove": "Removed AI provider key",
+  "case.lifecycle.update": "Updated case lifecycle",
+  "response.request": "Requested SOAR response",
+  "response.decision": "Decided SOAR response",
+  "response.dispatch": "Dispatched SOAR response",
+  "response.complete": "Completed SOAR response",
   "response.delete": "Deleted response request",
 };
 

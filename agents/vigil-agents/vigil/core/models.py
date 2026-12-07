@@ -227,6 +227,7 @@ class AgentResult(BaseModel):
     security_assessment: SecurityAssessment = SecurityAssessment.UNKNOWN
     model_provider: str
     model_id: str
+    narrative: str | None = None
     observed_facts: list[ObservedFact] = Field(default_factory=list)
     hypotheses: list[Hypothesis] = Field(default_factory=list)
     evidence_refs: list[EvidenceReference] = Field(default_factory=list)

@@ -57,11 +57,11 @@ export default function Soar() {
     setBusy(`${requestId}:${decision}`);
     try {
       const result = await post<ResponseRequest>(`/soar/requests/${requestId}/decision`, { decision, note: "Decision recorded in the Vigilance website." });
-      const dispatched = result.data.status === "dispatched";
+      const accepted = ["dispatched", "dry_run_completed", "succeeded"].includes(result.data.status);
       notify({
-        tone: decision === "reject" ? "info" : dispatched ? "ok" : "fail",
-        title: decision === "reject" ? "Request rejected" : dispatched ? "Approved and dispatched" : "Approved, but not dispatched",
-        body: decision === "reject" ? "No action was executed." : dispatched ? "n8n accepted the allowlisted request. Check execution history for the result." : String(result.data.result.error ?? "n8n did not accept the request. You can retry it from execution history."),
+        tone: decision === "reject" ? "info" : accepted ? "ok" : "fail",
+        title: decision === "reject" ? "Request rejected" : result.data.status === "dry_run_completed" ? "Approved and dry-run completed" : accepted ? "Approved and dispatched" : "Approved, but not dispatched",
+        body: decision === "reject" ? "No action was executed." : accepted ? "n8n processed the allowlisted request. Check execution history for the result." : String(result.data.result.error ?? "n8n did not accept the request. You can retry it from execution history."),
       });
       requests.reload();
     } catch (error) {
@@ -76,8 +76,8 @@ export default function Soar() {
     setBusy(`${requestId}:retry`);
     try {
       const result = await post<ResponseRequest>(`/soar/requests/${requestId}/dispatch`);
-      const dispatched = result.data.status === "dispatched";
-      notify({ tone: dispatched ? "ok" : "fail", title: dispatched ? "Request dispatched" : "Dispatch failed", body: dispatched ? "n8n accepted the request." : String(result.data.result.error ?? "n8n did not accept the request.") });
+      const accepted = ["dispatched", "dry_run_completed", "succeeded"].includes(result.data.status);
+      notify({ tone: accepted ? "ok" : "fail", title: accepted ? "Request dispatched" : "Dispatch failed", body: accepted ? "n8n processed the request." : String(result.data.result.error ?? "n8n did not accept the request.") });
       requests.reload();
     } catch (error) {
       const err = error as ApiError;

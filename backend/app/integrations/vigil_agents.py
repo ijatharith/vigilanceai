@@ -50,14 +50,15 @@ class VigilAgentsClient:
         self._transport = transport
 
     async def _request(self, method: str, path: str, *, auth: bool = True,
-                       json: Any = None, headers: dict[str, str] | None = None) -> httpx.Response:
+                       json: Any = None, headers: dict[str, str] | None = None,
+                       timeout: float | None = None) -> httpx.Response:
         if auth and not self._token:
             raise AgentsServiceError("AGENTS_NOT_CONFIGURED", "The agents service token is not configured.", 503)
         h = dict(headers or {})
         if auth:
             h["Authorization"] = f"Bearer {self._token}"
         try:
-            async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False,
+            async with httpx.AsyncClient(timeout=timeout or self._timeout, follow_redirects=False,
                                          transport=self._transport) as client:
                 return await client.request(method, f"{self.base_url}{path}", json=json, headers=h)
         except httpx.TimeoutException as exc:
@@ -86,6 +87,8 @@ class VigilAgentsClient:
                 "report_unavailable": "The investigation ended without a report.",
                 "idempotency_conflict": "This alert was already submitted with different content.",
                 "case_running": "A queued or running investigation cannot be deleted.",
+                "credential_rejected": "The provider rejected the API key or its model catalog could not be loaded.",
+                "model_catalog_unavailable": "The provider model catalog is unavailable.",
             }.get(detail, "The request conflicts with the investigation's current state.")
             raise AgentsServiceError(detail.upper() if detail else "CONFLICT", msg, 409)
         if resp.status_code == 413:
@@ -128,6 +131,16 @@ class VigilAgentsClient:
         suffix = "?refresh=true" if refresh else ""
         return self._check(await self._request("GET", f"/api/v1/providers/{provider_id}/models{suffix}"))
 
+    async def configure_provider(self, provider_id: str, api_key: str) -> dict:
+        if not re.fullmatch(r"[a-z0-9_-]{2,50}", provider_id):
+            raise AgentsServiceError("INVALID_PROVIDER", "Invalid model provider.", 422)
+        return self._check(await self._request("PUT", f"/api/v1/providers/{provider_id}/credential", json={"api_key": api_key}))
+
+    async def remove_provider_credential(self, provider_id: str) -> dict:
+        if not re.fullmatch(r"[a-z0-9_-]{2,50}", provider_id):
+            raise AgentsServiceError("INVALID_PROVIDER", "Invalid model provider.", 422)
+        return self._check(await self._request("DELETE", f"/api/v1/providers/{provider_id}/credential"))
+
     async def assign_model(self, agent_id: str, provider: str, model_id: str) -> dict:
         if agent_id not in {"orchestrator", "triage", "malware", "hunter"}:
             raise AgentsServiceError("INVALID_AGENT", "Unknown AI agent.", 422)
@@ -136,7 +149,7 @@ class VigilAgentsClient:
     async def probe_model(self, agent_id: str) -> dict:
         if agent_id not in {"orchestrator", "triage", "malware", "hunter"}:
             raise AgentsServiceError("INVALID_AGENT", "Unknown AI agent.", 422)
-        return self._check(await self._request("POST", f"/api/v1/agents/{agent_id}/model/probe"))
+        return self._check(await self._request("POST", f"/api/v1/agents/{agent_id}/model/probe", timeout=120.0))
 
 
 def _valid(case_id: str) -> str:
