@@ -1,5 +1,6 @@
 from sqlalchemy import (
     Column,
+    Boolean,
     Integer,
     String,
     DateTime,
@@ -62,6 +63,15 @@ class InvestigationCase(Base):
     status = Column(String, nullable=False, default="queued")
     security_assessment = Column(String, nullable=True)
 
+    # Human-owned lifecycle. The upstream agent job status above is technical;
+    # this status describes where the SOC team is in its handling process.
+    lifecycle_status = Column(String, nullable=False, default="new", server_default="new", index=True)
+    assigned_to = Column(String, nullable=True)
+    disposition = Column(String, nullable=True)
+    resolution_summary = Column(Text, nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+    closed_at = Column(DateTime(timezone=True), nullable=True)
+
     # Analyst review: findings_accepted | findings_rejected | escalated
     review_decision = Column(String, nullable=True)
     review_note = Column(Text, nullable=True)
@@ -83,3 +93,31 @@ class AuditEvent(Base):
     resource = Column(String, nullable=True)
     result = Column(String, nullable=False)  # success | failure
     context = Column(JSON, nullable=True)
+
+
+class ResponseRequest(Base):
+    """Human-approved request dispatched to the n8n response workflow."""
+
+    __tablename__ = "response_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    request_id = Column(String, unique=True, nullable=False, index=True)
+    case_id = Column(String, nullable=False, index=True)
+    action_type = Column(String, nullable=False)
+    target = Column(String, nullable=False)
+    reason = Column(Text, nullable=False)
+    status = Column(String, nullable=False, default="pending_approval", index=True)
+    dry_run = Column(Boolean, nullable=False, default=True)
+    idempotency_key = Column(String, unique=True, nullable=False)
+
+    requested_by = Column(String, nullable=False, default="local-analyst")
+    decided_by = Column(String, nullable=True)
+    decision_note = Column(Text, nullable=True)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    dispatched_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    execution_id = Column(String, nullable=True)
+    result = Column(JSON, nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

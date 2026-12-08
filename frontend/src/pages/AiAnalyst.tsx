@@ -60,7 +60,7 @@ function AgentRoster() {
           ))}
         </ul>
       )}
-      <p className="m-0 text-[11.5px] text-subtle">All tools are read-only. Model assignments are changed with <Mono>vigil model select</Mono>; keys never leave the agents service.</p>
+      <p className="m-0 text-[11.5px] text-subtle">All investigation tools are read-only. Administrators choose each agent's model in Settings; provider keys never reach the browser.</p>
     </Panel>
   );
 }

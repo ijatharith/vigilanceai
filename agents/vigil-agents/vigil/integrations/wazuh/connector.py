@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from vigil.core.models import EvidenceRecord
+from vigil.core.models import EvidenceRecord, NormalizedEventKind
 from vigil.integrations import SearchFilters
 from vigil.integrations.wazuh.indexer import WazuhIndexerClient
 from vigil.integrations.wazuh.manager import WazuhManagerClient
@@ -35,4 +35,26 @@ class WazuhTelemetryConnector:
         if not self.manager:
             return {"agent_id": agent_id, "status": "manager_not_configured"}
         return await self.manager.get_agent(agent_id)
+
+    async def search_state(self, case_id: str, state: str, *, agent_id: str | None = None, host: str | None = None, limit: int = 50) -> list[EvidenceRecord]:
+        hits = await self.indexer.search_state(state, agent_id=agent_id, host=host, limit=limit)
+        records: list[EvidenceRecord] = []
+        for hit in hits:
+            source = hit.get("_source") if isinstance(hit.get("_source"), dict) else {}
+            agent = source.get("agent") if isinstance(source.get("agent"), dict) else {}
+            records.append(EvidenceRecord(
+                case_id=case_id,
+                native_event_id=str(hit.get("_id") or f"{state}:{len(records)}"),
+                source_type=f"wazuh_{state}_state",
+                connector_mode=self.mode,
+                index_name=str(hit.get("_index") or "") or None,
+                host=str(agent.get("name")) if agent.get("name") else host,
+                agent_id=str(agent.get("id")) if agent.get("id") else agent_id,
+                normalized_event_kind=NormalizedEventKind.UNKNOWN,
+                event_count=1,
+                raw_fields=source,
+                query_scope={"state": state, "agent_id": agent_id, "host": host, "limit": limit},
+                provenance={"source": "wazuh-indexer-state"},
+            ))
+        return records
 

@@ -1,7 +1,9 @@
 from vigil.core.models import AlertEnvelope
 
 
-def test_per_agent_assignments_persist_independently(registry):
+def test_per_agent_assignments_persist_independently(registry, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     manager = registry.dependencies.model_manager
     manager.assign("triage", "openai", "gpt-test")
     manager.assign("malware", "deepseek", "deepseek-test")

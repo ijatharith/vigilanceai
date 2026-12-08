@@ -1,11 +1,20 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from uuid import uuid4
 
 from vigil.agents.registry import build_registry
-from vigil.core.models import AgentRequest, AlertEnvelope
+from vigil.workflows.investigation import build_investigation_workflow
+
+
+async def _heartbeat(store, job_id: str, worker_id: str, lease_seconds: int, stop: asyncio.Event) -> None:
+    interval = max(10, lease_seconds // 3)
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+        except asyncio.TimeoutError:
+            if not store.heartbeat_job(job_id, worker_id, lease_seconds):
+                return
 
 
 async def process_one(registry=None) -> bool:
@@ -19,15 +28,21 @@ async def process_one(registry=None) -> bool:
     )
     if not job:
         return False
+    stop = asyncio.Event()
+    heartbeat = asyncio.create_task(_heartbeat(store, job["job_id"], worker_id, registry.dependencies.settings.worker_lease_seconds, stop))
     try:
-        payload = json.loads(job["payload_json"])
-        alert = AlertEnvelope.from_payload(payload, source="api-worker")
-        result = await registry.create("orchestrator").run(AgentRequest(alert=alert, case_id=job["case_id"]))
-        store.update_job(job["job_id"], result.run_status.value, None if result.run_status.value in {"completed", "partial"} else "orchestrator run failed")
-        store.set_case_status(job["case_id"], result.run_status.value)
+        state = await build_investigation_workflow(registry).ainvoke({"job": job})
+        result = state["result"]
+        status = result.run_status.value
+        store.update_job(job["job_id"], status, None if status in {"completed", "partial"} else "orchestrator run failed")
+        store.set_case_status(job["case_id"], status)
     except Exception as exc:
-        store.update_job(job["job_id"], "failed", f"{type(exc).__name__}: {exc}")
-        store.set_case_status(job["case_id"], "failed")
+        status = "queued" if int(job["attempts"]) < registry.dependencies.settings.worker_max_attempts else "failed"
+        store.update_job(job["job_id"], status, f"{type(exc).__name__}: {exc}")
+        store.set_case_status(job["case_id"], status)
+    finally:
+        stop.set()
+        await heartbeat
     return True
 
 

@@ -1,3 +1,4 @@
+from enum import Enum
 from typing import Any
 
 from vigil.core.models import AgentResult, EvidenceClaim, EvidenceRecord
@@ -51,6 +52,8 @@ class EvidenceValidator:
     @staticmethod
     def _matches(actual: Any, claim: EvidenceClaim) -> bool:
         try:
+            if isinstance(actual, Enum):
+                actual = actual.value
             if claim.operator == "eq":
                 return actual == claim.expected_value
             if claim.operator == "contains":

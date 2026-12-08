@@ -86,9 +86,9 @@ def dashboard_stats(db: Session = Depends(get_db)):
         .all()
     )
 
-    cases = db.query(InvestigationCase.status, InvestigationCase.review_decision).all()
+    cases = db.query(InvestigationCase.status, InvestigationCase.lifecycle_status).all()
     case_status = Counter(status for status, _ in cases)
-    awaiting_review = sum(1 for status, review in cases if status in {"completed", "partial"} and not review)
+    awaiting_review = sum(1 for _, lifecycle in cases if lifecycle == "awaiting_review")
 
     return {
         "success": True,

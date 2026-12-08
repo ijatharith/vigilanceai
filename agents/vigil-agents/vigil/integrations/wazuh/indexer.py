@@ -14,6 +14,13 @@ class WazuhUnavailableError(RuntimeError):
 
 SearchKind = Literal["authentication", "session", "generic", "indicator"]
 _INDEX_PATTERN = re.compile(r"^[a-zA-Z0-9._*-]+$")
+_STATE_INDICES = {
+    "vulnerabilities": "wazuh-states-vulnerabilities-*",
+    "packages": "wazuh-states-inventory-packages-*",
+    "processes": "wazuh-states-inventory-processes-*",
+    "ports": "wazuh-states-inventory-ports-*",
+    "services": "wazuh-states-inventory-services-*",
+}
 
 
 class WazuhIndexerClient:
@@ -73,3 +80,36 @@ class WazuhIndexerClient:
             raise WazuhUnavailableError(f"Wazuh Indexer connection failed: {type(exc).__name__}") from exc
         except (ValueError, TypeError) as exc:
             raise WazuhUnavailableError("Wazuh Indexer returned malformed JSON") from exc
+
+    async def search_state(self, state: str, *, agent_id: str | None = None, host: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        """Read allowlisted Wazuh vulnerability or system-inventory indices."""
+        if state not in _STATE_INDICES:
+            raise ValueError("unsupported Wazuh state index")
+        if not agent_id and not host:
+            raise ValueError("an agent ID or host is required")
+        filters: list[dict[str, Any]] = []
+        if agent_id:
+            filters.append({"term": {"agent.id": agent_id}})
+        if host:
+            filters.append({"term": {"agent.name": host}})
+        query = {"size": max(1, min(limit, 100)), "track_total_hits": False, "query": {"bool": {"filter": filters}}}
+        try:
+            async with httpx.AsyncClient(auth=self.auth, verify=self.verify, timeout=httpx.Timeout(self.timeout_seconds, connect=min(5.0, self.timeout_seconds)), transport=self.transport, follow_redirects=False) as client:
+                response = await client.post(f"{self.base_url}/{_STATE_INDICES[state]}/_search", json=query)
+                if response.status_code in (401, 403):
+                    raise WazuhUnavailableError(f"Wazuh Indexer state access was denied ({response.status_code})")
+                if response.status_code == 404:
+                    return []
+                if 300 <= response.status_code < 400:
+                    raise WazuhUnavailableError("Wazuh Indexer redirect was refused")
+                response.raise_for_status()
+                hits = response.json().get("hits", {}).get("hits")
+                if not isinstance(hits, list):
+                    raise WazuhUnavailableError("Wazuh Indexer returned malformed state data")
+                return [hit for hit in hits[:limit] if isinstance(hit, dict)]
+        except WazuhUnavailableError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise WazuhUnavailableError("Wazuh state query timed out") from exc
+        except httpx.HTTPError as exc:
+            raise WazuhUnavailableError(f"Wazuh state query failed: {type(exc).__name__}") from exc

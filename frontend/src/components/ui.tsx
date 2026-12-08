@@ -405,6 +405,51 @@ export function Drawer({ open, onClose, title, subtitle, children, footer }: { o
   );
 }
 
+export function ConfirmDialog({
+  open,
+  title,
+  children,
+  confirmLabel = "Delete",
+  busy = false,
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean;
+  title: string;
+  children: ReactNode;
+  confirmLabel?: string;
+  busy?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement as HTMLElement | null;
+    ref.current?.focus();
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && !busy && onCancel();
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      previous?.focus?.();
+    };
+  }, [open, busy, onCancel]);
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/60" onClick={() => !busy && onCancel()} aria-hidden="true" />
+      <div ref={ref} tabIndex={-1} role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" className="relative w-full max-w-md rounded-xl border border-line bg-surface p-5 shadow-2xl outline-none">
+        <h2 id="confirm-title" className="m-0 text-base font-semibold">{title}</h2>
+        <div className="mt-2 text-[13px] text-muted">{children}</div>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button disabled={busy} onClick={onCancel}>Cancel</Button>
+          <Button variant="danger" loading={busy} disabled={busy} onClick={onConfirm} icon={<Icon.Trash size={15} />}>{confirmLabel}</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function SectionLabel({ children }: { children: ReactNode }) {
   return <h3 className="m-0 text-[11px] font-semibold uppercase tracking-widest text-subtle">{children}</h3>;
 }

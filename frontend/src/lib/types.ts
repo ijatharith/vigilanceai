@@ -18,7 +18,7 @@ export interface ServiceCheck {
 export interface Health {
   backend: { status: string; version: string };
   overall: "healthy" | "degraded" | "down";
-  services: Record<"database" | "wazuh_manager" | "wazuh_indexer" | "vigil_agents", ServiceCheck>;
+  services: Record<"database" | "wazuh_manager" | "wazuh_indexer" | "vigil_agents" | "n8n", ServiceCheck>;
 }
 
 export interface IntegrationSettings {
@@ -26,7 +26,7 @@ export interface IntegrationSettings {
   wazuh_indexer: { url: string | null; verify_tls: boolean; username_configured: boolean; password_configured: boolean };
   vigil_agents: { url: string | null; token_configured: boolean };
   database: { url: string | null };
-  soar: { n8n_configured: boolean; note: string };
+  soar: { n8n_configured: boolean; dry_run: boolean; note: string };
   auth: { enabled: boolean; note: string };
   version: string;
 }
@@ -126,6 +126,7 @@ export interface WazuhAgentsResponse {
 export type RunStatus = "queued" | "running" | "completed" | "partial" | "failed" | "cancelled";
 export type Assessment = "suspicious" | "benign" | "unknown" | "inconclusive";
 export type ReviewDecision = "findings_accepted" | "findings_rejected" | "escalated";
+export type LifecycleStatus = "new" | "triage" | "investigating" | "awaiting_review" | "resolved" | "closed";
 
 export interface CaseRow {
   case_id: string;
@@ -135,6 +136,12 @@ export interface CaseRow {
   alert_level: number | null;
   status: RunStatus | string;
   security_assessment: Assessment | null;
+  lifecycle_status: LifecycleStatus;
+  assigned_to: string | null;
+  disposition: "true_positive" | "false_positive" | "benign_expected" | "duplicate" | "inconclusive" | null;
+  resolution_summary: string | null;
+  resolved_at: string | null;
+  closed_at: string | null;
   review_decision: ReviewDecision | null;
   review_note: string | null;
   reviewed_at: string | null;
@@ -252,6 +259,37 @@ export interface AgentInfo {
   skills: string[];
   provider: string;
   model_id: string;
+}
+
+export interface ModelProvider {
+  provider_id: string;
+  display_name: string;
+  configured: boolean;
+}
+
+export interface ModelInfo {
+  model_id: string;
+  display_name: string;
+}
+
+export interface ResponseRequest {
+  request_id: string;
+  case_id: string;
+  action_type: "document_finding" | "isolate_endpoint" | "block_ip" | "disable_user" | "collect_forensics";
+  target: string;
+  reason: string;
+  status: "pending_approval" | "approved" | "rejected" | "dispatched" | "succeeded" | "failed" | "dry_run_completed";
+  dry_run: boolean;
+  requested_by: string;
+  decided_by: string | null;
+  decision_note: string | null;
+  decided_at: string | null;
+  dispatched_at: string | null;
+  completed_at: string | null;
+  execution_id: string | null;
+  result: Record<string, unknown>;
+  created_at: string | null;
+  updated_at: string | null;
 }
 
 export interface Recommendation {

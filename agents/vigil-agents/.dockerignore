@@ -1,5 +1,8 @@
-.venv
 .env
+.venv
 __pycache__
 *.pyc
 tests
+docs
+examples
+scripts

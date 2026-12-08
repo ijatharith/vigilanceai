@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import update
+
 from vigil.core.models import AlertEnvelope
 
 
@@ -11,8 +13,8 @@ def test_active_job_is_not_reclaimed_but_expired_lease_is(registry):
     first = store.claim_job(worker_id="worker-a", lease_seconds=120)
     assert first and first["lease_owner"] == "worker-a"
     assert store.claim_job(worker_id="worker-b", lease_seconds=120) is None
-    with store.connect() as conn:
-        conn.execute("UPDATE jobs SET lease_expires_at=? WHERE job_id=?", ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(), first["job_id"]))
+    with store.engine.begin() as conn:
+        conn.execute(update(store.jobs).where(store.jobs.c.job_id == first["job_id"]).values(lease_expires_at=(datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()))
     recovered = store.claim_job(worker_id="worker-b", lease_seconds=120)
     assert recovered and recovered["job_id"] == first["job_id"]
     assert recovered["lease_owner"] == "worker-b"

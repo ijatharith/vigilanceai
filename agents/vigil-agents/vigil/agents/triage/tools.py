@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from pydantic import BaseModel, Field, field_validator
 
-from vigil.core.models import CaseContext
+from vigil.core.models import CaseContext, EvidenceRecord, NormalizedEventKind
 from vigil.core.tool_registry import ToolDefinition
 from vigil.integrations import SearchFilters
 
@@ -24,6 +24,10 @@ class EventSearchArgs(BaseModel):
             from ipaddress import ip_address
             ip_address(value)
         return value
+
+
+class AgentContextArgs(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=50, pattern=r"^[A-Za-z0-9._-]+$")
 
 
 def _defaults(context: CaseContext) -> dict:
@@ -64,9 +68,32 @@ def build_tools(dependencies) -> list[ToolDefinition]:
         enforce(args, context)
         return await dependencies.connector.search_events(context.case_id, SearchFilters(**args.model_dump()))
 
-    return [
+    async def agent_context(args: AgentContextArgs, context: CaseContext):
+        expected = context.alert.normalized_fields.get("agent_id")
+        if not expected or str(args.agent_id) != str(expected):
+            raise PermissionError("agent ID is outside the submitted alert scope")
+        value = await dependencies.connector.get_agent_context(args.agent_id)
+        return [EvidenceRecord(
+            case_id=context.case_id,
+            native_event_id=f"wazuh-agent:{args.agent_id}",
+            source_type="wazuh_manager_agent",
+            connector_mode=dependencies.connector.mode,
+            observed_at=dependencies.clock(),
+            agent_id=args.agent_id,
+            normalized_event_kind=NormalizedEventKind.UNKNOWN,
+            event_count=1,
+            raw_fields=value,
+            query_scope={"agent_id": args.agent_id},
+            provenance={"source": "wazuh-manager-api"},
+            simulated=dependencies.connector.mode == "mock",
+        )]
+
+    tools = [
         ToolDefinition("search_authentication_events", "Read bounded authentication events", EventSearchArgs, auth, _defaults),
         ToolDefinition("search_session_events", "Read bounded session and command events", EventSearchArgs, sessions, _defaults),
         ToolDefinition("search_events", "Read bounded surrounding security events", EventSearchArgs, events, _defaults),
     ]
+    if hasattr(dependencies.connector, "get_agent_context"):
+        tools.append(ToolDefinition("get_endpoint_context", "Read Wazuh enrollment and endpoint status for the alert agent", AgentContextArgs, agent_context, lambda c: {"agent_id": c.alert.normalized_fields.get("agent_id")}))
+    return tools
 

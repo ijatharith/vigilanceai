@@ -1,14 +1,16 @@
-import keyring
-
 from vigil.llm.credentials import CredentialStore
 
 
-def test_key_survives_for_session_when_keyring_is_unavailable(monkeypatch):
+def test_provider_keys_are_environment_only(monkeypatch):
+    monkeypatch.setenv("VIGIL_OPENAI_API_KEY", "environment-secret")
+    credentials = CredentialStore()
+    assert credentials.get("openai") == "environment-secret"
+    assert credentials.configured("openai") is True
+
+
+def test_missing_provider_key_is_reported_without_storage(monkeypatch):
     for name in ("VIGIL_OPENAI_API_KEY", "OPENAI_API_KEY"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(keyring, "set_password", lambda *args: (_ for _ in ()).throw(RuntimeError("unavailable")))
-    monkeypatch.setattr(keyring, "get_password", lambda *args: None)
     credentials = CredentialStore()
-    assert credentials.save("openai", "session-secret") is False
-    assert credentials.get("openai") == "session-secret"
-
+    assert credentials.get("openai") is None
+    assert credentials.configured("openai") is False

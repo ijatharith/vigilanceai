@@ -1,0 +1,69 @@
+{
+  "id": "vigilance-response-v1",
+  "name": "Vigilance Approved Response",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "nodes": [
+    {
+      "id": "webhook",
+      "name": "Approved response webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [0, 0],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vigilance-response",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "vigilance-response"
+    },
+    {
+      "id": "policy",
+      "name": "Validate and execute allowlisted action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 0],
+      "parameters": {
+        "jsCode": "const input = $json.body ?? $json;\nconst auth = String($json.headers?.authorization ?? '');\nif (auth !== `Bearer ${$env.N8N_WEBHOOK_TOKEN}`) throw new Error('unauthorized');\nconst allowed = new Set(['document_finding','isolate_endpoint','block_ip','disable_user','collect_forensics']);\nif (!allowed.has(input.action_type)) throw new Error('action is not allowlisted');\nif (!input.request_id || !input.case_id || !input.idempotency_key) throw new Error('missing required request identity');\nif (input.dry_run !== true) throw new Error('live response adapters are disabled until explicitly configured');\nreturn [{json:{request_id:input.request_id,status:'dry_run_completed',execution_id:$execution.id,result:{message:'Policy and payload validated. No endpoint change was made.',action_type:input.action_type,target:input.target,dry_run:true,idempotency_key:input.idempotency_key}}}];"
+      }
+    },
+    {
+      "id": "callback",
+      "name": "Record completion in Vigilance",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [540, 0],
+      "parameters": {
+        "method": "POST",
+        "url": "http://backend:8000/api/v1/soar/callback",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {"name": "Authorization", "value": "=Bearer {{$env.N8N_CALLBACK_TOKEN}}"}
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json) }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Approved response webhook": {
+      "main": [[{"node": "Validate and execute allowlisted action", "type": "main", "index": 0}]]
+    },
+    "Validate and execute allowlisted action": {
+      "main": [[{"node": "Record completion in Vigilance", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "meta": {"templateCredsSetupCompleted": true},
+  "tags": []
+}

@@ -18,6 +18,7 @@ from app.core.config import settings
 
 CASE_ID = re.compile(r"^case-[0-9a-f]{12}$")
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+_TRUSTED_DOCKER_SERVICES = {"agents-api"}
 
 
 class AgentsServiceError(RuntimeError):
@@ -36,9 +37,13 @@ class VigilAgentsClient:
         parsed = urlparse(base_url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError("VIGIL_AGENTS_URL must be an http(s) URL")
-        # Plain HTTP is only acceptable to this machine; anything else needs TLS.
-        if parsed.scheme == "http" and parsed.hostname not in _LOOPBACK:
-            raise ValueError("VIGIL_AGENTS_URL must use HTTPS unless it is loopback")
+        # Plain HTTP is limited to loopback or the isolated Compose service name.
+        allowed_http_hosts = _LOOPBACK | _TRUSTED_DOCKER_SERVICES
+        if parsed.scheme == "http" and parsed.hostname not in allowed_http_hosts:
+            raise ValueError(
+                "VIGIL_AGENTS_URL must use HTTPS unless it is loopback or the "
+                "trusted internal Docker service"
+            )
         self.base_url = base_url.rstrip("/")
         self._token = token
         self._timeout = timeout
@@ -70,17 +75,26 @@ class VigilAgentsClient:
         if resp.status_code in (401, 403):
             raise AgentsServiceError("AGENTS_AUTH_FAILED", "The agents service rejected the backend's token.", 502)
         if resp.status_code == 404:
-            raise AgentsServiceError("CASE_NOT_FOUND", "Investigation case not found.", 404)
+            detail = _detail(resp)
+            code = str(detail.get("code") or "CASE_NOT_FOUND").upper()
+            message = str(detail.get("message") or "Investigation case not found.")
+            raise AgentsServiceError(code, message, 404)
         if resp.status_code == 409:
             detail = _detail_code(resp)
             msg = {
                 "report_not_ready": "The report is not ready yet.",
                 "report_unavailable": "The investigation ended without a report.",
                 "idempotency_conflict": "This alert was already submitted with different content.",
+                "case_running": "A queued or running investigation cannot be deleted.",
             }.get(detail, "The request conflicts with the investigation's current state.")
             raise AgentsServiceError(detail.upper() if detail else "CONFLICT", msg, 409)
-        if resp.status_code in (413, 422):
-            raise AgentsServiceError("INVALID_ALERT", "The alert was rejected as invalid or too large.", 422)
+        if resp.status_code == 413:
+            raise AgentsServiceError("INVALID_ALERT", "The alert was rejected as too large.", 413)
+        if resp.status_code == 422:
+            detail = _detail(resp)
+            code = str(detail.get("code") or "INVALID_REQUEST").upper()
+            message = str(detail.get("message") or "The request was rejected as invalid.")
+            raise AgentsServiceError(code, message, 422)
         if 300 <= resp.status_code < 400:
             raise AgentsServiceError("AGENTS_REDIRECT_REFUSED", "The agents service tried to redirect; refused.")
         raise AgentsServiceError("AGENTS_ERROR", f"The agents service failed ({resp.status_code}).")
@@ -99,8 +113,30 @@ class VigilAgentsClient:
     async def report(self, case_id: str) -> dict:
         return self._check(await self._request("GET", f"/api/v1/investigations/{_valid(case_id)}/report"))
 
+    async def delete_case(self, case_id: str) -> dict:
+        return self._check(await self._request("DELETE", f"/api/v1/investigations/{_valid(case_id)}"))
+
     async def agents(self) -> dict | list:
         return self._check(await self._request("GET", "/api/v1/agents"))
+
+    async def providers(self) -> dict:
+        return self._check(await self._request("GET", "/api/v1/providers"))
+
+    async def models(self, provider_id: str, *, refresh: bool = False) -> dict:
+        if not re.fullmatch(r"[a-z0-9_-]{2,50}", provider_id):
+            raise AgentsServiceError("INVALID_PROVIDER", "Invalid model provider.", 422)
+        suffix = "?refresh=true" if refresh else ""
+        return self._check(await self._request("GET", f"/api/v1/providers/{provider_id}/models{suffix}"))
+
+    async def assign_model(self, agent_id: str, provider: str, model_id: str) -> dict:
+        if agent_id not in {"orchestrator", "triage", "malware", "hunter"}:
+            raise AgentsServiceError("INVALID_AGENT", "Unknown AI agent.", 422)
+        return self._check(await self._request("PUT", f"/api/v1/agents/{agent_id}/model", json={"provider": provider, "model_id": model_id}))
+
+    async def probe_model(self, agent_id: str) -> dict:
+        if agent_id not in {"orchestrator", "triage", "malware", "hunter"}:
+            raise AgentsServiceError("INVALID_AGENT", "Unknown AI agent.", 422)
+        return self._check(await self._request("POST", f"/api/v1/agents/{agent_id}/model/probe"))
 
 
 def _valid(case_id: str) -> str:
@@ -110,11 +146,15 @@ def _valid(case_id: str) -> str:
 
 
 def _detail_code(resp: httpx.Response) -> str:
+    return str(_detail(resp).get("code") or "")
+
+
+def _detail(resp: httpx.Response) -> dict[str, Any]:
     try:
         detail = resp.json().get("detail")
     except ValueError:
-        return ""
-    return detail.get("code", "") if isinstance(detail, dict) else ""
+        return {}
+    return detail if isinstance(detail, dict) else {}
 
 
 vigil_agents = VigilAgentsClient(settings.VIGIL_AGENTS_URL, settings.VIGIL_AGENTS_TOKEN)

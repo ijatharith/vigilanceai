@@ -170,7 +170,9 @@ class AgentRuntime:
             if any(term in text for term in ("ssh", "auth", "login", "brute", "unknown")) or not names:
                 names.append("delegate_triage")
         elif context.agent_id == "triage":
-            names = [name for name in ("search_authentication_events", "search_session_events", "search_events") if name in available]
+            names = [name for name in ("get_endpoint_context", "search_authentication_events", "search_session_events", "search_events") if name in available]
+            if not context.alert.normalized_fields.get("agent_id") and "get_endpoint_context" in names:
+                names.remove("get_endpoint_context")
         elif context.agent_id == "malware":
             if context.alert.normalized_fields.get("file_path") and "analyze_static_file" in available:
                 names.append("analyze_static_file")
@@ -178,7 +180,9 @@ class AgentRuntime:
                 names.append("search_by_indicator")
             if context.scope.hosts and "search_events" in available:
                 names.append("search_events")
-            if context.scope.indicators and "lookup_hash_reputation" in available:
+            alert_text = f"{context.alert.normalized_fields} {context.alert.original_alert}".lower()
+            justified = any(term in alert_text for term in ("malware", "ransom", "trojan", "virus", "yara", "rootkit", "webshell", "backdoor"))
+            if context.scope.indicators and justified and "lookup_hash_reputation" in available:
                 names.append("lookup_hash_reputation")
         elif context.agent_id == "hunter":
             names = [name for name in ("hunt_authentication_trends", "hunt_cross_host_indicator", "get_event_timeline") if name in available]

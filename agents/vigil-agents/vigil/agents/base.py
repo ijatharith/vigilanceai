@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
 
-from vigil.core.models import AgentDependencies, AgentRequest, AgentResult, AgentStatus, AlertEnvelope, CaseContext, InvestigationScope, RuntimeResult
+from vigil.core.models import AgentDependencies, AgentRequest, AgentResult, AgentStatus, CaseContext, RuntimeResult
 from vigil.core.skills import Skill
 from vigil.core.tool_registry import ToolDefinition, ToolRegistry
 
@@ -112,29 +112,4 @@ class BaseAgent(ABC):
         })
         self.after_persist(result, context)
         return result
-
-    async def chat(self, request: AgentRequest) -> AgentResult:
-        return await self.run(request)
-
-    async def chat_message(self, message: str, history: list[dict[str, str]] | None = None) -> str:
-        """Conversational mode. It never creates a case or executes investigation tools."""
-        adapter = self.dependencies.model_manager.adapter_for(self.agent_id)
-        if adapter is None:
-            raise RuntimeError(
-                f"AI chat is unavailable for {self.get_config().display_name}: its model is Offline. "
-                "Select a cloud model with 'vigil model', or use the structured offline investigation command."
-            )
-        provider, model_id = self.dependencies.model_manager.assignment(self.agent_id)
-        context = CaseContext(
-            case_id="chat-session",
-            alert=AlertEnvelope.from_payload({"alert": {"category": "conversation"}}, source="cli-chat"),
-            agent_id=self.agent_id, run_id="chat", scope=InvestigationScope(),
-            model_provider=provider, model_id=model_id, purpose="conversation",
-        )
-        bounded = list(history or [])[-12:]
-        bounded.append({"role": "user", "content": message[:8_000]})
-        return await adapter.chat(
-            messages=bounded,
-            instructions=self.build_instructions(context) + "\nThis is conversational mode. Do not claim tools were run or fabricate alert evidence.",
-        )
 
