@@ -2,49 +2,247 @@
   "id": "vigilance-response-v1",
   "name": "Vigilance Approved Response",
   "active": true,
-  "settings": {
-    "executionOrder": "v1",
-    "saveDataErrorExecution": "all",
-    "saveDataSuccessExecution": "all"
-  },
   "nodes": [
     {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vigilance-response",
+        "responseMode": "onReceived",
+        "options": {
+          "responseCode": {
+            "values": {
+              "responseCode": "customCode",
+              "customCode": 202
+            }
+          },
+          "noResponseBody": true
+        }
+      },
       "id": "webhook",
       "name": "Approved response webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2.1,
-      "position": [0, 0],
-      "parameters": {
-        "httpMethod": "POST",
-        "path": "vigilance-response",
-        "responseMode": "lastNode",
-        "options": {}
-      },
+      "position": [
+        0,
+        200
+      ],
       "webhookId": "vigilance-response"
     },
     {
+      "parameters": {
+        "jsCode": "// Re-checks the backend's policy before anything runs. The backend already\n// enforced it; n8n repeats it so a forged or stale request cannot act.\nconst req = $input.first().json;\nconst input = req.body ?? {};\nconst auth = String(req.headers?.authorization ?? '');\nif (!$env.N8N_WEBHOOK_TOKEN || auth !== `Bearer ${$env.N8N_WEBHOOK_TOKEN}`) return []; // untrusted caller: stop silently\nif (!/^resp-[0-9a-f]{12}$/.test(String(input.request_id ?? ''))) return [];\n\nconst csv = (v) => String(v ?? '').split(',').map((s) => s.trim()).filter(Boolean);\nconst ACTIONS = {\n  document_finding: null,\n  block_ip: ['vigilance-block-ip', 'apply'],\n  unblock_ip: ['vigilance-block-ip', 'undo'],\n  isolate_endpoint: ['vigilance-isolate', 'apply'],\n  release_endpoint: ['vigilance-isolate', 'undo'],\n  disable_user: ['vigilance-user', 'apply'],\n  enable_user: ['vigilance-user', 'undo'],\n  collect_forensics: ['vigilance-forensics', 'apply'],\n};\nif (!Object.prototype.hasOwnProperty.call(ACTIONS, input.action_type)) throw new Error('action is not allowlisted');\nif (!input.case_id || !input.idempotency_key) throw new Error('missing required request identity');\n\nconst mode = input.execution_mode === 'live' ? 'live' : 'dry_run';\nif (mode === 'live') {\n  if ($env.SOAR_LIVE_ENABLED !== 'true') throw new Error('live mode disabled in n8n');\n  if (!csv($env.SOAR_LIVE_ACTIONS).includes(input.action_type)) throw new Error('action not enabled for live mode in n8n');\n}\n\nconst ipv4 = (s) => { const m = /^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$/.exec(s); return m && m.slice(1).every((x) => +x <= 255) ? m.slice(1).reduce((a, x) => (a * 256) + +x, 0) : null; };\nconst inCidr = (ip, cidr) => { const [base, bits] = cidr.split('/'); const b = ipv4(base); if (b === null) return false; const size = 2 ** (32 - +bits); return Math.floor(ip / size) === Math.floor(b / size); };\n\nconst mapping = ACTIONS[input.action_type];\nconst vigilance = { request_id: input.request_id };\nif (mapping) {\n  const agent = String(input.agent_id ?? '');\n  if (!/^\\d{3,5}$/.test(agent)) throw new Error('invalid agent id');\n  if (mode === 'live' && agent === '000') throw new Error('agent 000 is the Wazuh manager and never receives live actions');\n  if (mode === 'live' && !csv($env.SOAR_ALLOWED_AGENTS).includes(agent)) throw new Error(`agent ${agent} is not on the n8n live allowlist`);\n  vigilance.op = mapping[1];\n  if (input.action_type === 'block_ip' || input.action_type === 'unblock_ip') {\n    const target = String(input.target ?? '').trim().replace(/^::ffff:/i, '');\n    const n = ipv4(target);\n    if (n !== null) {\n      const protectedNets = [...csv($env.SOAR_PROTECTED_IPS || '192.168.0.0/24,100.64.0.0/10'), '127.0.0.0/8', '169.254.0.0/16', '224.0.0.0/3', '0.0.0.0/8'];\n      if (protectedNets.some((c) => inCidr(n, c))) throw new Error(`${target} is a protected address`);\n    } else if (!/^[0-9a-f:]+$/i.test(target) || target === '::1' || target === '::') {\n      throw new Error('invalid or protected IP address');\n    }\n    vigilance.srcip = target;\n  }\n  if (input.action_type === 'disable_user' || input.action_type === 'enable_user') {\n    const user = String(input.target ?? '').trim();\n    const bare = user.split('\\\\').pop().split('@')[0].toLowerCase();\n    const protectedUsers = csv($env.SOAR_PROTECTED_USERS || 'root,izzat,majdi,administrator,wazuh,ossec,docker').map((u) => u.toLowerCase());\n    if (!/^[A-Za-z0-9._-]{1,64}$/.test(user) || protectedUsers.includes(bare)) throw new Error('invalid or protected account');\n    vigilance.user = user;\n  }\n  if (input.action_type === 'isolate_endpoint') {\n    vigilance.allow_ips = csv($env.SOAR_MANAGER_IPS);\n    if (!vigilance.allow_ips.length) throw new Error('SOAR_MANAGER_IPS is empty; isolation would strand the endpoint');\n  }\n}\n\nconst script = mapping ? mapping[0] : null;\nreturn [{ json: {\n  request_id: input.request_id,\n  case_id: input.case_id,\n  action_type: input.action_type,\n  agent_id: input.agent_id ?? null,\n  target: input.target ?? null,\n  mode,\n  endpoint: Boolean(mapping),\n  script,\n  vigilance,\n  would_call: mapping ? {\n    method: 'PUT',\n    path: `/active-response?agents_list=${input.agent_id}`,\n    body: { command: `!${script}`, arguments: [], alert: { data: { vigilance } } },\n    note: 'Windows agents receive the command with .cmd appended.',\n  } : null,\n} }];"
+      },
       "id": "policy",
-      "name": "Validate and execute allowlisted action",
+      "name": "Validate and plan",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [260, 0],
+      "position": [
+        240,
+        200
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
       "parameters": {
-        "jsCode": "const input = $json.body ?? $json;\nconst auth = String($json.headers?.authorization ?? '');\nif (auth !== `Bearer ${$env.N8N_WEBHOOK_TOKEN}`) throw new Error('unauthorized');\nconst allowed = new Set(['document_finding','isolate_endpoint','block_ip','disable_user','collect_forensics']);\nif (!allowed.has(input.action_type)) throw new Error('action is not allowlisted');\nif (!input.request_id || !input.case_id || !input.idempotency_key) throw new Error('missing required request identity');\nif (input.dry_run !== true) throw new Error('live response adapters are disabled until explicitly configured');\nreturn [{json:{request_id:input.request_id,status:'dry_run_completed',execution_id:$execution.id,result:{message:'Policy and payload validated. No endpoint change was made.',action_type:input.action_type,target:input.target,dry_run:true,idempotency_key:input.idempotency_key}}}];"
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "is-live",
+              "leftValue": "={{ $json.mode }}",
+              "rightValue": "live",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "is-endpoint",
+              "leftValue": "={{ $json.endpoint }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "is-live",
+      "name": "Live endpoint action?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $input.first().json;\nconst dry = p.mode === 'dry_run';\nconst message = p.endpoint\n  ? 'Dry run: policy and payload validated. No endpoint change was made.'\n  : (dry ? 'Dry run: finding validated. Nothing was executed.' : 'Finding recorded by n8n. No endpoint call is needed.');\nreturn [{ json: {\n  request_id: p.request_id,\n  status: dry ? 'dry_run_completed' : 'succeeded',\n  execution_id: String($execution.id),\n  result: { message, mode: p.mode, action_type: p.action_type, agent_id: p.agent_id, target: p.target, would_call: p.would_call },\n} }];"
+      },
+      "id": "simulated",
+      "name": "Simulated or recorded result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WAZUH_API_URL }}/security/user/authenticate?raw=true",
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "token"
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth"
+      },
+      "id": "wazuh-auth",
+      "name": "Wazuh authenticate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        60
+      ],
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "vigilance-soar-wazuh",
+          "name": "Vigilance SOAR Wazuh"
+        }
       }
     },
     {
-      "id": "callback",
-      "name": "Record completion in Vigilance",
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.WAZUH_API_URL }}/agents?agents_list={{ $('Validate and plan').first().json.agent_id }}&select=os.platform,status",
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "timeout": 15000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Wazuh authenticate').first().json.token }}"
+            }
+          ]
+        }
+      },
+      "id": "wazuh-agent",
+      "name": "Get agent",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [540, 0],
+      "position": [
+        960,
+        60
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const plan = $('Validate and plan').first().json;\nconst token = $('Wazuh authenticate').first().json.token;\nconst agent = $input.first().json?.data?.affected_items?.[0];\nif (!agent) throw new Error(`agent ${plan.agent_id} was not found in Wazuh`);\nif (agent.status !== 'active') throw new Error(`agent ${plan.agent_id} is ${agent.status}, not active`);\nconst windows = String(agent.os?.platform ?? '').toLowerCase() === 'windows';\nconst command = `!${plan.script}${windows ? '.cmd' : ''}`;\nreturn [{ json: {\n  token,\n  agent_id: plan.agent_id,\n  platform: agent.os?.platform ?? 'unknown',\n  body: { command, arguments: [], alert: { data: { vigilance: plan.vigilance } } },\n} }];"
+      },
+      "id": "build-call",
+      "name": "Build Active Response call",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        60
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $env.WAZUH_API_URL }}/active-response?agents_list={{ $json.agent_id }}",
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "timeout": 15000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Wazuh authenticate').first().json.token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "id": "wazuh-ar",
+      "name": "Run Active Response",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        60
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const plan = $('Validate and plan').first().json;\nconst call = $('Build Active Response call').first().json;\nconst r = $input.first().json ?? {};\nconst affected = Number(r?.data?.total_affected_items ?? 0);\nconst failed = r?.data?.failed_items ?? [];\nconst ok = affected > 0 && failed.length === 0;\nreturn [{ json: {\n  request_id: plan.request_id,\n  status: ok ? 'succeeded' : 'failed',\n  execution_id: String($execution.id),\n  result: {\n    message: ok ? `Delivered to agent ${plan.agent_id}. Wazuh confirms delivery, not completion; check the agent's active-responses.log.` : 'Wazuh did not deliver the command.',\n    mode: 'live', action_type: plan.action_type, agent_id: plan.agent_id, target: plan.target,\n    platform: call.platform, command: call.body.command, op: plan.vigilance.op,\n    wazuh: { affected, failed: failed.slice(0, 5) },\n    ...(ok ? {} : { error: 'Wazuh did not deliver the command' }),\n  },\n} }];"
+      },
+      "id": "summarise",
+      "name": "Summarise Wazuh result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        60
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Any failed step lands here. Only report back for requests that passed the token check.\nconst req = $('Approved response webhook').first().json;\nconst body = req.body ?? {};\nconst auth = String(req.headers?.authorization ?? '');\nif (!$env.N8N_WEBHOOK_TOKEN || auth !== `Bearer ${$env.N8N_WEBHOOK_TOKEN}`) return [];\nif (!/^resp-[0-9a-f]{12}$/.test(String(body.request_id ?? ''))) return [];\nconst err = $input.first().json?.error;\nconst message = typeof err === 'string' ? err : (err?.message ?? 'a workflow step failed');\nreturn [{ json: {\n  request_id: body.request_id,\n  status: 'failed',\n  execution_id: String($execution.id),\n  result: { error: String(message).replace(/Bearer\\s+\\S+/gi, 'Bearer [redacted]').slice(0, 500), mode: body.execution_mode === 'live' ? 'live' : 'dry_run', action_type: body.action_type, agent_id: body.agent_id ?? null },\n} }];"
+      },
+      "id": "failure",
+      "name": "Failure result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        520
+      ]
+    },
+    {
       "parameters": {
         "method": "POST",
         "url": "http://backend:8000/api/v1/soar/callback",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            {"name": "Authorization", "value": "=Bearer {{$env.N8N_CALLBACK_TOKEN}}"}
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.N8N_CALLBACK_TOKEN}}"
+            }
           ]
         },
         "sendBody": true,
@@ -52,18 +250,187 @@
         "rawContentType": "application/json",
         "body": "={{ JSON.stringify($json) }}",
         "options": {}
-      }
+      },
+      "id": "callback",
+      "name": "Record completion in Vigilance",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1940,
+        300
+      ]
     }
   ],
   "connections": {
     "Approved response webhook": {
-      "main": [[{"node": "Validate and execute allowlisted action", "type": "main", "index": 0}]]
+      "main": [
+        [
+          {
+            "node": "Validate and plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
-    "Validate and execute allowlisted action": {
-      "main": [[{"node": "Record completion in Vigilance", "type": "main", "index": 0}]]
+    "Validate and plan": {
+      "main": [
+        [
+          {
+            "node": "Live endpoint action?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Failure result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Live endpoint action?": {
+      "main": [
+        [
+          {
+            "node": "Wazuh authenticate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Simulated or recorded result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simulated or recorded result": {
+      "main": [
+        [
+          {
+            "node": "Record completion in Vigilance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh authenticate": {
+      "main": [
+        [
+          {
+            "node": "Get agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Failure result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get agent": {
+      "main": [
+        [
+          {
+            "node": "Build Active Response call",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Failure result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Active Response call": {
+      "main": [
+        [
+          {
+            "node": "Run Active Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Failure result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Active Response": {
+      "main": [
+        [
+          {
+            "node": "Summarise Wazuh result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Failure result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarise Wazuh result": {
+      "main": [
+        [
+          {
+            "node": "Record completion in Vigilance",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Failure result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Failure result": {
+      "main": [
+        [
+          {
+            "node": "Record completion in Vigilance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "availableInMCP": true
+  },
   "pinData": {},
-  "meta": {"templateCredsSetupCompleted": true},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
   "tags": []
 }

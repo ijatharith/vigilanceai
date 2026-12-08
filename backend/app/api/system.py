@@ -144,7 +144,10 @@ def integration_settings():
             "soar": {
                 "n8n_configured": bool(settings.N8N_WEBHOOK_URL and settings.N8N_WEBHOOK_TOKEN and settings.N8N_CALLBACK_TOKEN),
                 "dry_run": settings.N8N_DRY_RUN,
-                "note": "n8n is connected through an approval-gated response workflow." if settings.N8N_WEBHOOK_URL else "n8n is not configured.",
+                "live_allowed_agents": len(settings.SOAR_ALLOWED_AGENTS),
+                "note": ("n8n is connected through an approval-gated response workflow"
+                         + (" in dry-run mode." if settings.N8N_DRY_RUN else f" in LIVE mode for {len(settings.SOAR_ALLOWED_AGENTS)} allowlisted endpoint(s)."))
+                if settings.N8N_WEBHOOK_URL else "n8n is not configured.",
             },
             "auth": {"enabled": False, "note": "No authentication yet. Run on localhost only."},
             "version": APP_VERSION,

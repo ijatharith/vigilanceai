@@ -146,6 +146,9 @@ services:
       N8N_WEBHOOK_TOKEN: ${N8N_WEBHOOK_TOKEN}
       N8N_CALLBACK_TOKEN: ${N8N_CALLBACK_TOKEN}
       N8N_DRY_RUN: ${N8N_DRY_RUN:-true}
+      SOAR_ALLOWED_AGENTS: ${SOAR_ALLOWED_AGENTS:-}
+      SOAR_PROTECTED_IPS: ${SOAR_PROTECTED_IPS:-192.168.0.0/24,100.64.0.0/10}
+      SOAR_PROTECTED_USERS: ${SOAR_PROTECTED_USERS:-root,izzat,majdi,administrator,wazuh,ossec,docker}
     depends_on:
       postgres:
         condition: service_healthy
@@ -195,6 +198,14 @@ services:
       N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
       N8N_WEBHOOK_TOKEN: ${N8N_WEBHOOK_TOKEN}
       N8N_CALLBACK_TOKEN: ${N8N_CALLBACK_TOKEN}
+      # Live response switches. Live needs these AND backend N8N_DRY_RUN=false.
+      SOAR_LIVE_ENABLED: ${SOAR_LIVE_ENABLED:-false}
+      SOAR_LIVE_ACTIONS: ${SOAR_LIVE_ACTIONS:-}
+      SOAR_ALLOWED_AGENTS: ${SOAR_ALLOWED_AGENTS:-}
+      SOAR_PROTECTED_IPS: ${SOAR_PROTECTED_IPS:-192.168.0.0/24,100.64.0.0/10}
+      SOAR_PROTECTED_USERS: ${SOAR_PROTECTED_USERS:-root,izzat,majdi,administrator,wazuh,ossec,docker}
+      SOAR_MANAGER_IPS: ${SOAR_MANAGER_IPS:-192.168.0.12,100.101.92.94}
+      WAZUH_API_URL: ${SOAR_WAZUH_API_URL:-https://192.168.0.12:55000}
     volumes:
       - n8n-data:/home/node/.n8n
       - ./infra/n8n/workflows:/workflows:ro
@@ -210,10 +221,27 @@ services:
       retries: 20
     networks: [vigilance]
 
+  # Disposable Wazuh agent for proving live SOAR actions. Not started by default:
+  #   docker compose -f compose.remote.yaml --profile soar-testbed up -d --build soar-testbed
+  soar-testbed:
+    build:
+      context: ./infra/wazuh
+      dockerfile: testbed/Dockerfile
+    profiles: [soar-testbed]
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    environment:
+      WAZUH_MANAGER: ${SOAR_TESTBED_MANAGER:-192.168.0.12}
+      WAZUH_AGENT_NAME: vigilance-ar-testbed
+    volumes:
+      - soar-testbed-ossec:/var/ossec/etc
+    networks: [vigilance]
+
 networks:
   vigilance:
 
 volumes:
+  soar-testbed-ossec:
   postgres-data:
   agents-cache:
   n8n-data:

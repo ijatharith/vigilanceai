@@ -8,6 +8,10 @@ load_dotenv(dotenv_path=backend_dir / ".env")
 load_dotenv()
 
 
+def _csv(name: str, default: str) -> list[str]:
+    return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
+
+
 class Settings:
     # Wazuh Manager API
     WAZUH_API_URL: str = os.getenv("WAZUH_API_URL", "")
@@ -53,6 +57,11 @@ class Settings:
         "1",
         "yes",
     )
+
+    # Live response policy. Shared with n8n, which re-checks the same lists.
+    SOAR_ALLOWED_AGENTS: list[str] = _csv("SOAR_ALLOWED_AGENTS", "")
+    SOAR_PROTECTED_IPS: list[str] = _csv("SOAR_PROTECTED_IPS", "192.168.0.0/24,100.64.0.0/10")
+    SOAR_PROTECTED_USERS: list[str] = _csv("SOAR_PROTECTED_USERS", "root,izzat,majdi,administrator,wazuh,ossec,docker")
 
     @property
     def wazuh_url(self) -> str:
