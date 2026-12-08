@@ -24,7 +24,7 @@ wait_healthy() {
   for _ in $(seq 1 40); do
     if curl -fsS http://127.0.0.1:8080/api/v1/health 2>/dev/null | python3 -c 'import sys,json
 d=json.load(sys.stdin)["data"]; s=d["services"]
-print(d["overall"], " ".join(k+"="+str(v["status"]) for k,v in s.items())); sys.exit(0 if d["overall"]=="healthy" else 1)'; then return 0; fi
+print(d["overall"], " ".join(k+"="+str(v["status"]) for k,v in s.items())); sys.exit(0 if d["overall"]=="healthy" else 1)' 2>/dev/null; then return 0; fi
     sleep 5
   done
   echo "Health did not become healthy in time" >&2; return 1
