@@ -5,18 +5,34 @@ import { CaseLink } from "../components/investigation";
 import { AssessmentBadge, Badge, Button, ConfirmDialog, EmptyState, ErrorState, LoadingRows, Mono, Notice, PageHeader, Panel, ReviewBadge, Select, SourceTag, TextInput } from "../components/ui";
 import { api, ApiError, post } from "../lib/api";
 import { useApp } from "../lib/appContext";
-import { formatDateTime, formatRelative, humanize } from "../lib/format";
-import type { CaseRow, Recommendation, ResponseRequest } from "../lib/types";
+import { formatDateTime, formatRelative, humanize, responseStatusLabel } from "../lib/format";
+import type { CaseRow, Recommendation, ResponseAction, ResponseRequest, SoarPolicy, WazuhAgentsResponse } from "../lib/types";
 import { useApi } from "../lib/useApi";
 
-type Action = ResponseRequest["action_type"];
-const ACTIONS: { value: Action; label: string; target: string }[] = [
-  { value: "document_finding", label: "Document finding", target: "Case or note reference" },
-  { value: "isolate_endpoint", label: "Isolate endpoint", target: "Wazuh agent ID" },
-  { value: "block_ip", label: "Block IP address", target: "IPv4 or IPv6 address" },
-  { value: "disable_user", label: "Disable user", target: "User name" },
-  { value: "collect_forensics", label: "Collect forensic data", target: "Wazuh agent ID" },
+type TargetKind = "note" | "ip" | "user" | "none";
+const ACTIONS: { value: ResponseAction; label: string; target: TargetKind; targetLabel?: string; endpoint: boolean }[] = [
+  { value: "document_finding", label: "Document finding", target: "note", targetLabel: "Case or note reference", endpoint: false },
+  { value: "block_ip", label: "Block IP address", target: "ip", targetLabel: "IPv4 or IPv6 address to block", endpoint: true },
+  { value: "isolate_endpoint", label: "Isolate endpoint", target: "none", endpoint: true },
+  { value: "disable_user", label: "Disable user", target: "user", targetLabel: "Local account name", endpoint: true },
+  { value: "collect_forensics", label: "Collect forensic data", target: "none", endpoint: true },
 ];
+const UNDO: Partial<Record<ResponseAction, { action: ResponseAction; label: string }>> = {
+  block_ip: { action: "unblock_ip", label: "Unblock IP" },
+  isolate_endpoint: { action: "release_endpoint", label: "Release endpoint" },
+  disable_user: { action: "enable_user", label: "Re-enable user" },
+};
+
+function statusTone(item: ResponseRequest) {
+  if (item.status === "failed" || item.status === "rejected") return "fail" as const;
+  if (item.status === "succeeded") return "ok" as const;
+  if (item.status === "dry_run_completed") return "info" as const;
+  return "neutral" as const;
+}
+
+function ModeBadge({ item }: { item: ResponseRequest }) {
+  return item.execution_mode === "live" ? <Badge tone="fail" title="This request changes a real endpoint when approved.">LIVE</Badge> : <Badge title="Approval exercises the workflow but no endpoint changes.">DRY-RUN</Badge>;
+}
 
 export default function Soar() {
   const [params] = useSearchParams();
@@ -24,23 +40,27 @@ export default function Soar() {
   const recs = useApi<Recommendation[]>("/ai/recommendations?limit=30");
   const cases = useApi<CaseRow[]>("/ai/investigations?limit=50");
   const requests = useApi<ResponseRequest[]>("/soar/requests?limit=100", { interval: 15_000 });
+  const policy = useApi<SoarPolicy>("/soar/policy");
+  const agents = useApi<WazuhAgentsResponse>("/wazuh/agents?limit=500");
   const [caseId, setCaseId] = useState(params.get("case_id") ?? "");
-  const [action, setAction] = useState<Action>("document_finding");
+  const [action, setAction] = useState<ResponseAction>("document_finding");
+  const [agentId, setAgentId] = useState("");
   const [target, setTarget] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ResponseRequest | null>(null);
+  const [undoTarget, setUndoTarget] = useState<ResponseRequest | null>(null);
+  const [undoReason, setUndoReason] = useState("");
 
   useEffect(() => {
     const pre = params.get("case_id");
     if (pre) setCaseId(pre);
   }, [params]);
 
-  const dryRunDefault = requests.meta.dry_run_default !== false;
-  const caseValid = /^case-[0-9a-f]{12}$/.test(caseId);
-  const canCreate = !busy && caseValid && target.trim().length > 0 && reason.trim().length >= 10;
-  const refreshAll = () => { requests.reload(); recs.reload(); cases.reload(); };
-
+  const live = policy.data?.live ?? false;
+  const spec = ACTIONS.find((item) => item.value === action) ?? ACTIONS[0];
+  const agentList = agents.data?.data.affected_items ?? [];
+  const refreshAll = () => { requests.reload(); recs.reload(); cases.reload(); policy.reload(); agents.reload(); };
   const pending = (requests.data ?? []).filter((item) => item.status === "pending_approval");
   const history = (requests.data ?? []).filter((item) => item.status !== "pending_approval");
   const grouped = useMemo(() => {
@@ -49,10 +69,29 @@ export default function Soar() {
     return [...result.entries()];
   }, [recs.data]);
 
+  const agentLabel = (id: string | null) => {
+    if (!id) return null;
+    const agent = agentList.find((item) => item.id === id);
+    return agent ? `${id} · ${agent.name}` : id;
+  };
+  const canUndo = (item: ResponseRequest) =>
+    !!UNDO[item.action_type] && !item.undone_by && item.execution_mode === (live ? "live" : "dry_run") &&
+    item.status === (item.execution_mode === "live" ? "succeeded" : "dry_run_completed");
+
+  const formReady =
+    /^case-[0-9a-f]{12}$/.test(caseId) && reason.trim().length >= 10 &&
+    (!spec.endpoint || !!agentId) && (spec.target === "none" || !!target.trim());
+
   const create = async () => {
     setBusy("create");
     try {
-      await post("/soar/requests", { case_id: caseId, action_type: action, target, reason });
+      await post("/soar/requests", {
+        case_id: caseId,
+        action_type: action,
+        agent_id: spec.endpoint ? agentId : undefined,
+        target: spec.target === "none" ? undefined : target,
+        reason,
+      });
       notify({ tone: "ok", title: "Approval requested", body: "The action is waiting for a human decision. Nothing has run." });
       setTarget("");
       setReason("");
@@ -72,13 +111,14 @@ export default function Soar() {
       const accepted = ["dispatched", "dry_run_completed", "succeeded"].includes(result.data.status);
       notify({
         tone: decision === "reject" ? "info" : accepted ? "ok" : "fail",
-        title: decision === "reject" ? "Request rejected" : result.data.status === "dry_run_completed" ? "Approved and dry-run completed" : accepted ? "Approved and dispatched" : "Approved, but not dispatched",
-        body: decision === "reject" ? "No action was executed." : accepted ? "n8n processed the allowlisted request. Check execution history for the result." : String(result.data.result.error ?? "n8n did not accept the request. You can retry it from execution history."),
+        title: decision === "reject" ? "Request rejected" : result.data.status === "dry_run_completed" ? "Approved and dry-run completed" : accepted ? "Approved and sent to n8n" : "Approved, but not dispatched",
+        body: decision === "reject" ? "No action was executed." : accepted ? (result.data.execution_mode === "live" ? "n8n is sending the action to the Wazuh agent. Check execution history for the result." : "Dry run: n8n validates the request and records what it would have done.") : String(result.data.result.error ?? "n8n did not accept the request. You can retry it from execution history."),
       });
       requests.reload();
     } catch (error) {
       const err = error as ApiError;
       notify({ tone: "fail", title: "Decision failed", body: `${err.message} (${err.code})` });
+      requests.reload();
     } finally {
       setBusy(null);
     }
@@ -94,6 +134,25 @@ export default function Soar() {
     } catch (error) {
       const err = error as ApiError;
       notify({ tone: "fail", title: "Retry failed", body: `${err.message} (${err.code})` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const requestUndo = async () => {
+    if (!undoTarget) return;
+    const undo = UNDO[undoTarget.action_type];
+    if (!undo) return;
+    setBusy(`${undoTarget.request_id}:undo`);
+    try {
+      await post("/soar/requests", { action_type: undo.action, parent_request_id: undoTarget.request_id, reason: undoReason });
+      notify({ tone: "ok", title: "Undo requested", body: "The undo is waiting for approval like any other action. Nothing has run yet." });
+      setUndoTarget(null);
+      setUndoReason("");
+      requests.reload();
+    } catch (error) {
+      const err = error as ApiError;
+      notify({ tone: "fail", title: "Undo was not requested", body: `${err.message} (${err.code})` });
     } finally {
       setBusy(null);
     }
@@ -116,41 +175,62 @@ export default function Soar() {
     }
   };
 
+  const describe = (item: ResponseRequest) => (
+    <>
+      <span className="font-medium">{humanize(item.action_type)}</span>
+      {item.agent_id && <span className="text-muted">on {agentLabel(item.agent_id)}</span>}
+      {item.target && item.target !== item.agent_id && <span className="font-mono text-muted">{item.target}</span>}
+    </>
+  );
+
   return (
     <>
       <PageHeader
         title="Response automation"
         subtitle="Turn a reviewed recommendation into an approval request, then track exactly what n8n did."
-        tags={<SourceTag kind={dryRunDefault ? "demo" : "live"}>{dryRunDefault ? "Dry-run mode" : "Live adapters enabled"}</SourceTag>}
+        tags={<SourceTag kind="live">Approval-gated n8n workflow</SourceTag>}
         actions={
           <Button onClick={refreshAll} loading={(requests.loading || recs.loading) && requests.settled} icon={<Icon.Refresh size={15} />}>
             Refresh
           </Button>
         }
       />
-      {dryRunDefault && (
-        <Notice tone="warn" title="Dry-run safety is enabled">
-          Approval exercises the full n8n workflow and audit trail, while endpoint-changing adapters remain blocked under <Mono>N8N_DRY_RUN=true</Mono>. AI agents cannot call this workflow directly.
-        </Notice>
+      {live ? (
+        <Notice tone="warn" title="Live response is ON">Approved actions run on real endpoints through Wazuh Active Response, but only on allowlisted agents ({policy.data?.allowed_agents.join(", ") || "none"}). Every change has an approved undo. AI agents cannot call this workflow.</Notice>
+      ) : (
+        <Notice tone="info" title="Dry-run mode">Approval proves the workflow, policy checks and audit path, and n8n records the exact Wazuh call it would make. No endpoint is changed. AI agents cannot call this workflow.</Notice>
       )}
 
       <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(320px,1fr)]">
         <div className="flex flex-col gap-5">
-          <Panel title="Pending approvals" description="Review the case, target, reason and effect before deciding." aside={<Badge tone={pending.length ? "warn" : "ok"}>{pending.length} waiting</Badge>}>
+          <Panel title="Pending approvals" description="Review the case, endpoint, target, reason and effect before deciding." aside={<Badge tone={pending.length ? "warn" : "ok"}>{pending.length} waiting</Badge>}>
             {requests.error ? <ErrorState error={requests.error} onRetry={requests.reload} /> : !requests.settled ? <LoadingRows rows={4} /> : pending.length ? (
               <ul className="m-0 flex list-none flex-col gap-3 p-0">{pending.map((item) => (
                 <li key={item.request_id} className="flex flex-col gap-3 rounded-lg border border-line p-4">
-                  <div className="flex flex-wrap items-center gap-2"><CaseLink caseId={item.case_id} /><Badge tone="warn">{humanize(item.action_type)}</Badge>{item.dry_run && <Badge>Dry run</Badge>}<span className="ml-auto text-xs text-subtle">{formatRelative(item.created_at)}</span></div>
-                  <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]"><span className="text-muted">Target</span><span className="font-mono">{item.target}</span><span className="text-muted">Reason</span><span>{item.reason}</span></div>
-                  <div className="flex flex-wrap gap-2"><Button size="sm" variant="primary" loading={busy === `${item.request_id}:approve`} disabled={!!busy} onClick={() => decide(item.request_id, "approve")} icon={<Icon.Check size={14} />}>Approve</Button><Button size="sm" variant="danger" loading={busy === `${item.request_id}:reject`} disabled={!!busy} onClick={() => decide(item.request_id, "reject")}>Reject</Button><Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setDeleteTarget(item)} icon={<Icon.Trash size={14} />}>Delete</Button><Link to={`/incidents/${item.case_id}`} className="self-center text-xs text-accent no-underline hover:underline">Open case first</Link></div>
+                  <div className="flex flex-wrap items-center gap-2"><CaseLink caseId={item.case_id} /><Badge tone="warn">{humanize(item.action_type)}</Badge><ModeBadge item={item} />{item.parent_request_id && <Badge tone="primary" title={`Reverses ${item.parent_request_id}`}>Undo</Badge>}<span className="ml-auto text-xs text-subtle">{formatRelative(item.created_at)}</span></div>
+                  <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
+                    {item.agent_id && <><span className="text-muted">Endpoint</span><span className="font-mono">{agentLabel(item.agent_id)}</span></>}
+                    {item.target !== item.agent_id && <><span className="text-muted">Target</span><span className="font-mono">{item.target}</span></>}
+                    {item.parent_request_id && <><span className="text-muted">Reverses</span><span className="font-mono">{item.parent_request_id}</span></>}
+                    <span className="text-muted">Reason</span><span>{item.reason}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2"><Button size="sm" variant="primary" loading={busy === `${item.request_id}:approve`} disabled={!!busy} onClick={() => decide(item.request_id, "approve")} icon={<Icon.Check size={14} />}>{item.execution_mode === "live" ? "Approve and run" : "Approve (dry run)"}</Button><Button size="sm" variant="danger" loading={busy === `${item.request_id}:reject`} disabled={!!busy} onClick={() => decide(item.request_id, "reject")}>Reject</Button><Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setDeleteTarget(item)} icon={<Icon.Trash size={14} />}>Delete</Button><Link to={`/incidents/${item.case_id}`} className="self-center text-xs text-accent no-underline hover:underline">Open case first</Link></div>
                 </li>
               ))}</ul>
             ) : <EmptyState title="No requests need a decision" icon={<Icon.Check size={22} />}>Create a request from a reviewed recommendation when action is needed.</EmptyState>}
           </Panel>
 
-          <Panel title="Execution history" description="Every decision and callback is stored in PostgreSQL and the audit log.">
+          <Panel title="Execution history" description="Every decision and callback is stored in PostgreSQL and the audit log. Delivered means Wazuh handed the command to the agent.">
             {!requests.settled ? <LoadingRows rows={4} /> : history.length ? <ul className="m-0 flex list-none flex-col gap-2 p-0">{history.map((item) => (
-              <li key={item.request_id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-3 text-[13px]"><Badge tone={item.status === "failed" || item.status === "rejected" ? "fail" : item.status === "dry_run_completed" || item.status === "succeeded" ? "ok" : "info"}>{humanize(item.status)}</Badge><span className="font-medium">{humanize(item.action_type)}</span><span className="font-mono text-muted">{item.target}</span><CaseLink caseId={item.case_id} /><span className="ml-auto text-xs text-subtle">{formatDateTime(item.completed_at ?? item.decided_at ?? item.created_at)}</span>{item.status === "approved" && <Button size="sm" loading={busy === `${item.request_id}:retry`} disabled={!!busy} onClick={() => retry(item.request_id)} icon={<Icon.Sync size={14} />}>Retry dispatch</Button>}<Button size="sm" variant="ghost" disabled={!!busy || item.status === "dispatched"} onClick={() => setDeleteTarget(item)} icon={<Icon.Trash size={14} />}>Delete</Button>{Object.keys(item.result).length > 0 && <details className="basis-full text-xs text-muted"><summary className="cursor-pointer">Execution details</summary><pre className="overflow-auto whitespace-pre-wrap">{JSON.stringify(item.result, null, 2)}</pre></details>}</li>
+              <li key={item.request_id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-3 text-[13px]">
+                <Badge tone={statusTone(item)}>{responseStatusLabel(item)}</Badge><ModeBadge item={item} />{describe(item)}<CaseLink caseId={item.case_id} />
+                {item.undone_by && <Badge tone="primary" title={`Undo requested as ${item.undone_by}`}>Undo requested</Badge>}
+                <span className="ml-auto text-xs text-subtle">{formatDateTime(item.completed_at ?? item.decided_at ?? item.created_at)}</span>
+                {item.status === "approved" && <Button size="sm" loading={busy === `${item.request_id}:retry`} disabled={!!busy} onClick={() => retry(item.request_id)} icon={<Icon.Sync size={14} />}>Retry dispatch</Button>}
+                {canUndo(item) && <Button size="sm" disabled={!!busy} onClick={() => { setUndoTarget(item); setUndoReason(`Reverse ${item.request_id}: `); }}>{UNDO[item.action_type]?.label}</Button>}
+                <Button size="sm" variant="ghost" disabled={!!busy || item.status === "dispatched"} onClick={() => setDeleteTarget(item)} icon={<Icon.Trash size={14} />}>Delete</Button>
+                {Object.keys(item.result).length > 0 && <details className="basis-full text-xs text-muted"><summary className="cursor-pointer">Execution details</summary><pre className="overflow-auto whitespace-pre-wrap">{JSON.stringify(item.result, null, 2)}</pre></details>}
+              </li>
             ))}</ul> : <EmptyState title="No decisions yet">Approved, rejected and completed requests appear here.</EmptyState>}
           </Panel>
 
@@ -180,37 +260,64 @@ export default function Soar() {
           </Panel>
         </div>
 
-        <Panel title="Create approval request" description="Select an investigated case and enter the exact target from the evidence.">
-          {(cases.data?.length ?? 0) > 0 && (
-            <Select
-              label="Select case"
-              value={cases.data?.some((c) => c.case_id === caseId) ? caseId : ""}
-              onChange={(v) => v && setCaseId(v)}
-              options={[
-                { value: "", label: "Choose a case…" },
-                ...(cases.data ?? []).map((c) => ({
-                  value: c.case_id,
-                  label: `${c.case_id} · ${(c.alert_summary ?? "Manual alert").slice(0, 44)}`,
-                })),
-              ]}
-            />
-          )}
-          <TextInput label="Case ID" value={caseId} onChange={(event) => setCaseId(event.target.value.trim())} placeholder="case-0123456789ab" />
-          <Select label="Action" value={action} onChange={setAction} options={ACTIONS.map((item) => ({ value: item.value, label: item.label }))} />
-          <TextInput label={ACTIONS.find((item) => item.value === action)?.target ?? "Target"} value={target} onChange={(event) => setTarget(event.target.value)} placeholder={action === "block_ip" ? "e.g. 203.0.113.7" : action === "isolate_endpoint" || action === "collect_forensics" ? "e.g. 003" : "Enter target"} />
-          <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
-            Reason and expected outcome (min 10 chars)
-            <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={4} maxLength={1000} className="rounded-lg border border-line bg-bg px-3 py-2 text-[13px] font-normal text-fg placeholder:text-subtle hover:border-subtle focus:border-accent" placeholder="Explain the evidence and why this action is appropriate." />
-          </label>
-          <Button variant="primary" loading={busy === "create"} disabled={!canCreate} onClick={create}>Request approval</Button>
-          {!canCreate && !busy && (
-            <p className="m-0 text-xs text-subtle">
-              {!caseValid ? "Select or enter a valid case ID." : !target.trim() ? "Enter a target for this action." : "Enter at least 10 characters explaining the reason."}
-            </p>
-          )}
-          <p className="m-0 text-xs text-subtle">Creating a request does not execute it. A separate explicit approval step is always required.</p>
-        </Panel>
+        <div className="flex flex-col gap-5">
+          <Panel title="Create approval request" description="Use the exact endpoint and target from the reviewed case evidence.">
+            {(cases.data?.length ?? 0) > 0 && (
+              <Select
+                label="Select case"
+                value={cases.data?.some((c) => c.case_id === caseId) ? caseId : ""}
+                onChange={(v) => v && setCaseId(v)}
+                options={[
+                  { value: "", label: "Choose a case…" },
+                  ...(cases.data ?? []).map((c) => ({
+                    value: c.case_id,
+                    label: `${c.case_id} · ${(c.alert_summary ?? "Manual alert").slice(0, 44)}`,
+                  })),
+                ]}
+              />
+            )}
+            <TextInput label="Case ID" value={caseId} onChange={(event) => setCaseId(event.target.value.trim())} placeholder="case-0123456789ab" />
+            <Select label="Action" value={action} onChange={(value) => { setAction(value); setTarget(""); }} options={ACTIONS.map((item) => ({ value: item.value, label: item.label }))} />
+            {spec.endpoint && (
+              <Select
+                label={live ? "Endpoint (live: allowlisted agents only)" : "Endpoint"}
+                value={agentId}
+                onChange={setAgentId}
+                options={[{ value: "", label: agents.settled ? "Choose a Wazuh agent" : "Loading agents…" }, ...agentList.map((agent) => ({
+                  value: agent.id,
+                  label: `${agent.id} · ${agent.name} (${agent.status})${live && !policy.data?.allowed_agents.includes(agent.id) ? " – not allowlisted" : ""}`,
+                }))]}
+              />
+            )}
+            {spec.target !== "none" && <TextInput label={spec.targetLabel ?? "Target"} value={target} onChange={(event) => setTarget(event.target.value)} />}
+            <label className="flex flex-col gap-1 text-xs text-muted">Reason and expected outcome<textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={5} maxLength={1000} className="rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg" placeholder="Explain the evidence and why this action is appropriate." /></label>
+            <Button variant="primary" loading={busy === "create"} disabled={!!busy || !formReady} onClick={create}>Request approval</Button>
+            {!formReady && !busy && (
+              <p className="m-0 text-xs text-subtle">
+                {!/^case-[0-9a-f]{12}$/.test(caseId) ? "Select or enter a valid case ID." : spec.endpoint && !agentId ? "Choose the endpoint for this action." : spec.target !== "none" && !target.trim() ? "Enter a target for this action." : "Enter at least 10 characters explaining the reason."}
+              </p>
+            )}
+            <p className="m-0 text-xs text-subtle">Creating a request does not execute it. Another explicit approval step is always required.</p>
+          </Panel>
+
+          <Panel title="Response policy" description="Enforced by the backend, re-checked by n8n and by the script on the endpoint.">
+            {policy.error ? <ErrorState error={policy.error} onRetry={policy.reload} /> : !policy.data ? <LoadingRows rows={3} /> : (
+              <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-[13px]">
+                <dt className="text-muted">Mode</dt><dd className="m-0">{live ? <Badge tone="fail">LIVE</Badge> : <Badge>DRY-RUN</Badge>}</dd>
+                <dt className="text-muted">Live endpoints</dt><dd className="m-0 font-mono">{policy.data.allowed_agents.map((id) => agentLabel(id)).join(", ") || "none"}</dd>
+                <dt className="text-muted">Never blocked</dt><dd className="m-0 font-mono">{policy.data.protected_ips.join(", ")}, loopback, link-local, multicast</dd>
+                <dt className="text-muted">Never disabled</dt><dd className="m-0 font-mono">{policy.data.protected_users.join(", ")}</dd>
+                <dt className="text-muted">Never live</dt><dd className="m-0 font-mono">agent 000 (Wazuh manager)</dd>
+              </dl>
+            )}
+          </Panel>
+        </div>
       </div>
+
+      <ConfirmDialog open={!!undoTarget} title={`${UNDO[undoTarget?.action_type ?? "document_finding"]?.label ?? "Undo"}?`} confirmLabel="Request undo" busy={busy === `${undoTarget?.request_id}:undo`} onCancel={() => setUndoTarget(null)} onConfirm={() => { if (undoReason.trim().length >= 10) requestUndo(); }}>
+        <p className="m-0 mb-2">This creates an approval request that reverses <Mono>{undoTarget?.request_id}</Mono> on {agentLabel(undoTarget?.agent_id ?? null)}. It runs only after someone approves it.</p>
+        <label className="flex flex-col gap-1 text-xs text-muted">Reason (at least 10 characters)<textarea value={undoReason} onChange={(event) => setUndoReason(event.target.value)} rows={3} maxLength={1000} className="rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg" /></label>
+      </ConfirmDialog>
       <ConfirmDialog open={!!deleteTarget} title="Delete this response request?" busy={busy === `${deleteTarget?.request_id}:delete`} onCancel={() => setDeleteTarget(null)} onConfirm={remove}>
         This permanently deletes <Mono>{deleteTarget?.request_id}</Mono> from PostgreSQL. Audit events remain append-only. Requests awaiting an n8n callback cannot be deleted.
       </ConfirmDialog>

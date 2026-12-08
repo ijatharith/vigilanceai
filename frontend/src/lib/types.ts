@@ -272,14 +272,37 @@ export interface ModelInfo {
   display_name: string;
 }
 
+export type ResponseAction =
+  | "document_finding"
+  | "isolate_endpoint"
+  | "release_endpoint"
+  | "block_ip"
+  | "unblock_ip"
+  | "disable_user"
+  | "enable_user"
+  | "collect_forensics";
+
+export interface SoarPolicy {
+  live: boolean;
+  allowed_agents: string[];
+  protected_ips: string[];
+  protected_users: string[];
+  actions: ResponseAction[];
+  undo_of: Partial<Record<ResponseAction, ResponseAction>>;
+}
+
 export interface ResponseRequest {
   request_id: string;
   case_id: string;
-  action_type: "document_finding" | "isolate_endpoint" | "block_ip" | "disable_user" | "collect_forensics";
+  action_type: ResponseAction;
   target: string;
+  agent_id: string | null;
+  parent_request_id: string | null;
+  undone_by: string | null;
   reason: string;
   status: "pending_approval" | "approved" | "rejected" | "dispatched" | "succeeded" | "failed" | "dry_run_completed";
   dry_run: boolean;
+  execution_mode: "dry_run" | "live";
   requested_by: string;
   decided_by: string | null;
   decision_note: string | null;

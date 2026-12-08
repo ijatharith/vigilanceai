@@ -105,9 +105,12 @@ class ResponseRequest(Base):
     case_id = Column(String, nullable=False, index=True)
     action_type = Column(String, nullable=False)
     target = Column(String, nullable=False)
+    agent_id = Column(String, nullable=True)
+    parent_request_id = Column(String, nullable=True, index=True)
     reason = Column(Text, nullable=False)
     status = Column(String, nullable=False, default="pending_approval", index=True)
     dry_run = Column(Boolean, nullable=False, default=True)
+    execution_mode = Column(String, nullable=False, default="dry_run", server_default="dry_run")
     idempotency_key = Column(String, unique=True, nullable=False)
 
     requested_by = Column(String, nullable=False, default="local-analyst")

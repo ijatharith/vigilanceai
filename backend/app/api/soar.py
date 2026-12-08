@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import secrets
 from datetime import datetime, timezone
-from ipaddress import ip_address
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -19,29 +17,40 @@ from app.core.config import settings
 from app.database.connection import get_db
 from app.database.models import InvestigationCase, ResponseRequest
 from app.services.audit import record_audit
+from app.services.soar_policy import (
+    ACTIONS, ENDPOINT_ACTIONS, IP_ACTIONS, SCRIPT_FOR, UNDO_OF, USER_ACTIONS,
+    PolicyError, check_agent, check_ip, check_user,
+)
 
 router = APIRouter()
 REQUEST_ID = r"^resp-[0-9a-f]{12}$"
-ActionType = Literal["document_finding", "isolate_endpoint", "block_ip", "disable_user", "collect_forensics"]
+ActionType = Literal[
+    "document_finding", "isolate_endpoint", "release_endpoint", "block_ip", "unblock_ip",
+    "disable_user", "enable_user", "collect_forensics",
+]
+
+
+def _mode() -> str:
+    return "dry_run" if settings.N8N_DRY_RUN else "live"
 
 
 class CreateResponseRequest(BaseModel):
-    case_id: str = Field(pattern=r"^case-[0-9a-f]{12}$")
+    case_id: str | None = Field(default=None, pattern=r"^case-[0-9a-f]{12}$")
     action_type: ActionType
-    target: str = Field(min_length=1, max_length=200)
+    target: str | None = Field(default=None, max_length=200)
+    agent_id: str | None = Field(default=None, max_length=10)
+    parent_request_id: str | None = Field(default=None, pattern=REQUEST_ID)
     reason: str = Field(min_length=10, max_length=1000)
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=200)
 
     @model_validator(mode="after")
-    def validate_target(self):
-        target = self.target.strip()
-        if any(ord(char) < 32 for char in target):
-            raise ValueError("target contains unsupported characters")
-        if self.action_type == "block_ip":
-            ip_address(target)
-        elif self.action_type in {"isolate_endpoint", "disable_user", "collect_forensics"} and not re.fullmatch(r"[A-Za-z0-9._@\\-]{1,200}", target):
-            raise ValueError("target format is not valid for this action")
-        self.target = target
+    def normalise(self):
+        if self.target is not None:
+            self.target = self.target.strip()
+            if any(ord(char) < 32 for char in self.target):
+                raise ValueError("target contains unsupported characters")
+        if self.agent_id is not None:
+            self.agent_id = self.agent_id.strip() or None
         self.reason = self.reason.strip()
         return self
 
@@ -58,15 +67,44 @@ class CallbackRequest(BaseModel):
     result: dict[str, Any] = Field(default_factory=dict)
 
 
-def _serialize(row: ResponseRequest) -> dict[str, Any]:
+def _check_target(action_type: str, target: str | None, agent_id: str | None, live: bool) -> tuple[str, str | None]:
+    """Apply the SOAR policy. Returns the normalised (target, agent_id)."""
+    if action_type not in ENDPOINT_ACTIONS:
+        if not target:
+            raise PolicyError("TARGET_REQUIRED", "Describe what this finding refers to.")
+        return target, agent_id
+    if not agent_id:
+        raise PolicyError("AGENT_REQUIRED", "Choose the Wazuh endpoint this action runs on.")
+    agent = check_agent(agent_id, live, settings.SOAR_ALLOWED_AGENTS)
+    if action_type in IP_ACTIONS:
+        return check_ip(target or "", settings.SOAR_PROTECTED_IPS), agent
+    if action_type in USER_ACTIONS:
+        return check_user(target or "", settings.SOAR_PROTECTED_USERS), agent
+    return agent, agent
+
+
+def _undo_child(db: Session, request_id: str) -> ResponseRequest | None:
+    return (
+        db.query(ResponseRequest)
+        .filter(ResponseRequest.parent_request_id == request_id, ResponseRequest.status != "rejected")
+        .first()
+    )
+
+
+def _serialize(row: ResponseRequest, db: Session | None = None) -> dict[str, Any]:
+    child = _undo_child(db, row.request_id) if db is not None else None
     return {
         "request_id": row.request_id,
         "case_id": row.case_id,
         "action_type": row.action_type,
         "target": row.target,
+        "agent_id": row.agent_id,
+        "parent_request_id": row.parent_request_id,
+        "undone_by": child.request_id if child else None,
         "reason": row.reason,
         "status": row.status,
         "dry_run": row.dry_run,
+        "execution_mode": row.execution_mode or ("dry_run" if row.dry_run else "live"),
         "requested_by": row.requested_by,
         "decided_by": row.decided_by,
         "decision_note": row.decision_note,
@@ -85,6 +123,7 @@ async def _dispatch(row: ResponseRequest, db: Session) -> None:
         row.result = {"error": "n8n webhook is not configured"}
         db.commit()
         return
+    script, op = SCRIPT_FOR.get(row.action_type, (None, None))
     # Mark dispatched before calling n8n so synchronous (lastNode) callbacks pass
     # the state check and are not overwritten when the webhook HTTP call returns.
     row.status = "dispatched"
@@ -95,8 +134,13 @@ async def _dispatch(row: ResponseRequest, db: Session) -> None:
         "case_id": row.case_id,
         "action_type": row.action_type,
         "target": row.target,
+        "agent_id": row.agent_id,
         "reason": row.reason,
         "dry_run": bool(row.dry_run),
+        "execution_mode": row.execution_mode,
+        "script": script,
+        "op": op,
+        "parent_request_id": row.parent_request_id,
         "idempotency_key": row.idempotency_key,
     }
     try:
@@ -108,7 +152,7 @@ async def _dispatch(row: ResponseRequest, db: Session) -> None:
         if row.status == "dispatched":
             row.result = {"accepted_by_n8n": True}
             db.commit()
-        record_audit(db, "response.dispatch", resource=row.request_id, context={"action_type": row.action_type, "dry_run": row.dry_run})
+        record_audit(db, "response.dispatch", resource=row.request_id, context={"action_type": row.action_type, "execution_mode": row.execution_mode})
     except (httpx.HTTPError, RuntimeError) as exc:
         db.refresh(row)
         if row.status == "dispatched":
@@ -117,6 +161,21 @@ async def _dispatch(row: ResponseRequest, db: Session) -> None:
             row.result = {"error": "n8n did not accept the request", "error_type": type(exc).__name__}
             db.commit()
         record_audit(db, "response.dispatch", resource=row.request_id, result="failure", context={"error_type": type(exc).__name__})
+
+
+@router.get("/policy")
+def get_policy():
+    return {
+        "success": True,
+        "data": {
+            "live": not settings.N8N_DRY_RUN,
+            "allowed_agents": settings.SOAR_ALLOWED_AGENTS,
+            "protected_ips": settings.SOAR_PROTECTED_IPS,
+            "protected_users": settings.SOAR_PROTECTED_USERS,
+            "actions": list(ACTIONS),
+            "undo_of": UNDO_OF,
+        },
+    }
 
 
 @router.get("/requests")
@@ -129,29 +188,57 @@ def list_requests(
     if status:
         query = query.filter(ResponseRequest.status == status)
     rows = query.order_by(ResponseRequest.created_at.desc()).limit(limit).all()
-    return {"success": True, "data": [_serialize(row) for row in rows], "meta": {"count": len(rows), "dry_run_default": settings.N8N_DRY_RUN}}
+    return {"success": True, "data": [_serialize(row, db) for row in rows], "meta": {"count": len(rows), "dry_run_default": settings.N8N_DRY_RUN, "execution_mode": _mode()}}
 
 
 @router.post("/requests", status_code=201)
 def create_request(body: CreateResponseRequest, db: Session = Depends(get_db)):
-    case = db.query(InvestigationCase).filter(InvestigationCase.case_id == body.case_id).first()
+    mode = _mode()
+    live = mode == "live"
+    case_id, target, agent_id = body.case_id, body.target, body.agent_id
+    if body.action_type in UNDO_OF:
+        if not body.parent_request_id:
+            return api_error("PARENT_REQUIRED", "An undo must reference the request it reverses.", 422)
+        parent = db.query(ResponseRequest).filter(ResponseRequest.request_id == body.parent_request_id).first()
+        done = "live" if live else "dry_run"
+        expected_status = "succeeded" if live else "dry_run_completed"
+        if (
+            parent is None
+            or UNDO_OF[body.action_type] != parent.action_type
+            or parent.status != expected_status
+            or (parent.execution_mode or "dry_run") != done
+            or _undo_child(db, parent.request_id) is not None
+        ):
+            return api_error("UNDO_NOT_ALLOWED", "Only a completed request of the matching type, in the current mode and not already undone, can be undone.", 409)
+        case_id, target, agent_id = parent.case_id, parent.target, parent.agent_id
+    elif body.parent_request_id:
+        return api_error("PARENT_NOT_ALLOWED", "Only undo actions reference a parent request.", 422)
+    if not case_id:
+        return api_error("CASE_REQUIRED", "Create the response request from an existing Vigilance case.", 422)
+    case = db.query(InvestigationCase).filter(InvestigationCase.case_id == case_id).first()
     if case is None:
         return api_error("CASE_NOT_FOUND", "Create the response request from an existing Vigilance case.", 404)
-    material = body.idempotency_key or f"{body.case_id}|{body.action_type}|{body.target}|{body.reason}"
+    try:
+        target, agent_id = _check_target(body.action_type, target, agent_id, live)
+    except PolicyError as exc:
+        record_audit(db, "response.request", resource=case_id, result="failure", context={"action_type": body.action_type, "policy": exc.code})
+        return api_error(exc.code, exc.message, 422)
+    material = body.idempotency_key or f"{case_id}|{body.action_type}|{agent_id}|{target}|{body.parent_request_id}|{body.reason}"
     key = hashlib.sha256(material.encode("utf-8")).hexdigest()
     existing = db.query(ResponseRequest).filter(ResponseRequest.idempotency_key == key).first()
     if existing:
-        return {"success": True, "data": _serialize(existing), "meta": {"created": False}}
+        return {"success": True, "data": _serialize(existing, db), "meta": {"created": False}}
     row = ResponseRequest(
-        request_id=f"resp-{uuid4().hex[:12]}", case_id=body.case_id,
-        action_type=body.action_type, target=body.target, reason=body.reason,
-        status="pending_approval", dry_run=settings.N8N_DRY_RUN, idempotency_key=key,
+        request_id=f"resp-{uuid4().hex[:12]}", case_id=case_id,
+        action_type=body.action_type, target=target, agent_id=agent_id,
+        parent_request_id=body.parent_request_id, reason=body.reason,
+        status="pending_approval", dry_run=not live, execution_mode=mode, idempotency_key=key,
     )
     db.add(row)
     db.commit()
     db.refresh(row)
-    record_audit(db, "response.request", resource=row.request_id, context={"case_id": row.case_id, "action_type": row.action_type, "target": row.target, "dry_run": row.dry_run})
-    return {"success": True, "data": _serialize(row), "meta": {"created": True}}
+    record_audit(db, "response.request", resource=row.request_id, context={"case_id": row.case_id, "action_type": row.action_type, "target": row.target, "agent_id": row.agent_id, "execution_mode": mode, "parent_request_id": row.parent_request_id})
+    return {"success": True, "data": _serialize(row, db), "meta": {"created": True}}
 
 
 @router.post("/requests/{request_id}/decision")
@@ -165,15 +252,23 @@ async def decide_request(
         return api_error("RESPONSE_NOT_FOUND", "Response request not found.", 404)
     if row.status != "pending_approval":
         return api_error("RESPONSE_ALREADY_DECIDED", "This response request already has a decision.", 409)
+    if body.decision == "approve":
+        try:
+            if (row.execution_mode or "dry_run") != _mode():
+                raise PolicyError("MODE_CHANGED", "The live/dry-run mode changed since this request was created. Create a new request.")
+            _check_target(row.action_type, row.target, row.agent_id, row.execution_mode == "live")
+        except PolicyError as exc:
+            record_audit(db, "response.decision", resource=row.request_id, result="failure", context={"policy": exc.code})
+            return api_error("POLICY_CHANGED", f"The request no longer passes policy: {exc.message}", 409)
     row.decided_by = "local-analyst"
     row.decision_note = body.note.strip() or None
     row.decided_at = datetime.now(timezone.utc)
     row.status = "approved" if body.decision == "approve" else "rejected"
     db.commit()
-    record_audit(db, "response.decision", resource=row.request_id, context={"decision": body.decision, "dry_run": row.dry_run})
+    record_audit(db, "response.decision", resource=row.request_id, context={"decision": body.decision, "execution_mode": row.execution_mode})
     if body.decision == "approve":
         await _dispatch(row, db)
-    return {"success": True, "data": _serialize(row)}
+    return {"success": True, "data": _serialize(row, db)}
 
 
 @router.post("/requests/{request_id}/dispatch")
@@ -184,7 +279,7 @@ async def retry_dispatch(request_id: str = Path(..., pattern=REQUEST_ID), db: Se
     if row.status != "approved":
         return api_error("RESPONSE_NOT_APPROVED", "Only an approved, undispatched request can be retried.", 409)
     await _dispatch(row, db)
-    return {"success": True, "data": _serialize(row)}
+    return {"success": True, "data": _serialize(row, db)}
 
 
 @router.delete("/requests/{request_id}")
@@ -211,7 +306,7 @@ def n8n_callback(body: CallbackRequest, request: Request, db: Session = Depends(
     if row is None:
         return api_error("RESPONSE_NOT_FOUND", "Response request not found.", 404)
     if row.status in {"succeeded", "failed", "dry_run_completed"}:
-        return {"success": True, "data": _serialize(row), "meta": {"duplicate": True}}
+        return {"success": True, "data": _serialize(row, db), "meta": {"duplicate": True}}
     if row.status != "dispatched":
         return api_error("RESPONSE_NOT_DISPATCHED", "Only a dispatched response request can be completed.", 409)
     row.status = body.status
@@ -220,4 +315,4 @@ def n8n_callback(body: CallbackRequest, request: Request, db: Session = Depends(
     row.completed_at = datetime.now(timezone.utc)
     db.commit()
     record_audit(db, "response.complete", resource=row.request_id, result="failure" if body.status == "failed" else "success", context={"status": body.status, "execution_id": body.execution_id})
-    return {"success": True, "data": _serialize(row)}
+    return {"success": True, "data": _serialize(row, db)}
