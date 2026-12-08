@@ -18,8 +18,13 @@ command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 1; }
 API=${WAZUH_API:-https://192.168.0.12:55000}
 DC="docker compose -f compose.remote.yaml"
 
-read -rp "Wazuh admin API user: " ADMIN_USER
-read -rsp "Wazuh admin API password: " ADMIN_PW; echo
+# Admin login: taken from the environment when set (soar-deploy.sh passes it from .env),
+# otherwise asked for interactively.
+ADMIN_USER=${WAZUH_ADMIN_USER:-}
+ADMIN_PW=${WAZUH_ADMIN_PASSWORD:-}
+unset WAZUH_ADMIN_PASSWORD
+[ -n "$ADMIN_USER" ] || read -rp "Wazuh admin API user: " ADMIN_USER
+[ -n "$ADMIN_PW" ] || { read -rsp "Wazuh admin API password: " ADMIN_PW; echo; }
 TOKEN=$(curl -sk -u "$ADMIN_USER:$ADMIN_PW" -X POST "$API/security/user/authenticate?raw=true" || true)
 unset ADMIN_PW
 [ ${#TOKEN} -gt 50 ] || { echo "Admin login to $API failed." >&2; exit 1; }
