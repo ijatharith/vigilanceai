@@ -56,7 +56,7 @@ function AiBriefing({ cases }: { cases: CaseRow[] | undefined }) {
               From <CaseLink caseId={r.case_id} /> · {latest.alert_summary ?? "alert"} · {formatRelative(latest.updated_at)}
             </span>
           </div>
-          <p className="m-0 text-[14px] leading-relaxed">{r.executive_summary}</p>
+          <p className="m-0 whitespace-pre-line text-[13.5px] leading-relaxed">{r.executive_summary}</p>
           {r.supported_findings.length > 0 && (
             <div className="flex flex-wrap gap-1.5 text-xs text-muted">
               Linked evidence:
@@ -100,9 +100,8 @@ export default function Overview() {
       <PageHeader
         title="Overview"
         subtitle="Security posture across synced Wazuh alerts, VIGIL investigations and monitored endpoints."
-        tags={<SourceTag kind="live">Live data · backend /api/v1</SourceTag>}
         actions={
-          <Button onClick={refresh} icon={<Icon.Refresh size={15} />} loading={stats.loading && stats.settled}>
+          <Button onClick={refresh} icon={<Icon.Refresh size={15} />} loading={(stats.loading || recent.loading || cases.loading || agents.loading) && stats.settled}>
             Refresh
           </Button>
         }
@@ -111,17 +110,18 @@ export default function Overview() {
       {stats.error && <ErrorState error={stats.error} onRetry={stats.reload} />}
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <Kpi label="Stored alerts" value={s?.total_alerts ?? "—"} loading={!stats.settled} sub="Synced into PostgreSQL" />
-        <Kpi label="Critical alerts" value={s?.critical_alerts ?? "—"} loading={!stats.settled} tone={s?.critical_alerts ? "critical" : undefined} sub="Wazuh level ≥ 12" />
-        <Kpi label="Active investigations" value={s?.investigations.active ?? "—"} loading={!stats.settled} sub="Queued or running" />
-        <Kpi label="Completed investigations" value={s?.investigations.completed ?? "—"} loading={!stats.settled} sub={s ? `${s.investigations.failed} failed` : undefined} />
+        <Kpi label="Stored alerts" value={s?.total_alerts ?? "—"} loading={!stats.settled} sub="Synced into PostgreSQL" to="/alerts" />
+        <Kpi label="Critical (L12+)" value={s?.critical_alerts ?? "—"} loading={!stats.settled} tone={s?.critical_alerts ? "critical" : undefined} sub="Wazuh level ≥ 12" to="/alerts?severity=critical" />
+        <Kpi label="Running" value={s?.investigations.active ?? "—"} loading={!stats.settled} sub="Queued or active" to="/incidents" />
+        <Kpi label="Completed" value={s?.investigations.completed ?? "—"} loading={!stats.settled} sub={s ? `${s.investigations.failed} failed` : undefined} to="/incidents" />
         <Kpi
-          label="Connected endpoints"
+          label="Endpoints"
           value={agents.error ? "N/A" : agents.data ? `${activeEndpoints}/${endpointItems.length}` : "—"}
           loading={!agents.settled}
           sub={agents.error ? "Wazuh Manager unavailable" : "Wazuh agents active"}
+          to="/endpoints"
         />
-        <Kpi label="Awaiting analyst review" value={s?.investigations.awaiting_review ?? "—"} loading={!stats.settled} tone={s?.investigations.awaiting_review ? "warn" : undefined} sub="Completed, not yet reviewed" />
+        <Kpi label="Awaiting review" value={s?.investigations.awaiting_review ?? "—"} loading={!stats.settled} tone={s?.investigations.awaiting_review ? "warn" : undefined} sub="Needs analyst decision" to="/incidents" />
       </div>
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
@@ -245,12 +245,14 @@ export default function Overview() {
               {endpointItems.slice(0, 6).map((a) => {
                 const count = s?.alerts_by_agent.find((x) => x.agent_id === a.id)?.count ?? 0;
                 return (
-                  <li key={a.id} className="flex flex-wrap items-center gap-2.5 rounded-lg px-2 py-2 text-[13px]">
-                    <span className={`size-2 rounded-full ${a.status === "active" ? "bg-ok" : a.status === "disconnected" ? "bg-fail" : "bg-subtle"}`} aria-hidden="true" />
-                    <span className="font-medium">{a.name}</span>
-                    <Mono className="text-muted">{a.id}</Mono>
-                    <span className="text-xs text-muted">{a.status.replace("_", " ")}</span>
-                    <span className="ml-auto text-xs text-muted">{count} stored alerts</span>
+                  <li key={a.id}>
+                    <Link to={`/alerts?agent_id=${encodeURIComponent(a.id)}`} className="flex flex-wrap items-center gap-2.5 rounded-lg px-2 py-2 text-[13px] text-fg no-underline transition-colors duration-150 hover:bg-hover/50">
+                      <span className={`size-2 rounded-full ${a.status === "active" ? "bg-ok" : a.status === "disconnected" ? "bg-fail" : "bg-subtle"}`} aria-hidden="true" />
+                      <span className="font-medium">{a.name}</span>
+                      <Mono className="text-muted">{a.id}</Mono>
+                      <span className="text-xs text-muted">{a.status.replace("_", " ")}</span>
+                      <span className="ml-auto tabular-nums text-xs text-muted">{count} stored alerts</span>
+                    </Link>
                   </li>
                 );
               })}

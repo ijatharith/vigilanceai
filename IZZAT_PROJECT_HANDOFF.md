@@ -325,7 +325,7 @@ Supported response request types:
 - `disable_user`
 - `collect_forensics`
 
-The current deployment is intentionally in dry-run mode. Approval exercises the complete workflow but must not modify an endpoint. Do not set `N8N_DRY_RUN=false` without implementing and reviewing environment-specific response adapters, credentials, allowlists, rollback, and authorization.
+The default deployment is dry-run mode. As of 7 December 2026, Majdi has granted **standing approval** for Izzat to deploy Vigilance updates to VM101, run and enroll disposable test agents (`soar-testbed`), create/manage Wazuh RBAC users/roles/policies (such as `vigilance-soar`) and n8n credentials via `setup-soar-credentials.sh`, and enable/test live SOAR responses (`N8N_DRY_RUN=false`, `SOAR_LIVE_ENABLED=true`) against disposable test agents without asking Majdi for per-step approval. Real endpoints (such as `Bunny`) still require explicit approval before being allowlisted for live response.
 
 ## 13. Secrets and configuration
 
@@ -666,7 +666,7 @@ After editing:
 4. Verify the integrated health endpoint and affected browser flow.
 5. Report files changed, tests run, deployment actions, and remaining risks.
 
-AI investigation tools must remain read-only. n8n actions must remain allowlisted, human-approved, and dry-run unless Majdi explicitly approves a reviewed live adapter.
+AI investigation tools must remain read-only. n8n actions must remain allowlisted and human-approved. Majdi has granted standing approval for Izzat to deploy updates to VM101, run/enroll `soar-testbed`, create/manage Wazuh RBAC (`vigilance-soar`) and n8n credentials, and test live SOAR on disposable test agents without per-step approval (real endpoints such as `Bunny` still require explicit approval).
 ```
 
 Then append the specific task, for example:
@@ -689,7 +689,7 @@ Claude Code can modify files and run commands as Izzat. Because Izzat has `sudo`
 8. Open the Vigilance and Wazuh dashboards through Tailscale.
 9. Clone the Git repository into a personal development folder if needed.
 10. Read `README.md`, this handoff, and the relevant file under `writeup/` before changing a subsystem.
-11. Ask Majdi before any Proxmox-level action, destructive operation, public exposure, credential rotation, or live SOAR action.
+11. Within VM100 and VM101, Izzat has standing approval from Majdi to deploy Vigilance, run/enroll `soar-testbed`, create/manage Wazuh RBAC (`vigilance-soar`) and n8n credentials, and test live SOAR on disposable test agents without asking first. Still ask Majdi before any Proxmox host action, real-endpoint live SOAR (`Bunny`), destructive volume/data deletion, or public internet exposure.
 
 ## 23. Useful detailed documentation
 

@@ -123,7 +123,19 @@ def _remember(db: Session, submission: dict, *, origin: str, alert: dict[str, An
     )
 
 
-def _cache_status(db: Session, case_id: str, status: str | None = None, assessment: str | None = None) -> None:
+def _effective_status(payload: dict[str, Any]) -> str | None:
+    job = payload.get("job") if isinstance(payload.get("job"), dict) else None
+    return (job.get("status") if job else None) or payload.get("status")
+
+
+def _cache_status(
+    db: Session,
+    case_id: str,
+    status: str | None = None,
+    assessment: str | None = None,
+    *,
+    report_ready: bool = True,
+) -> None:
     row = db.query(InvestigationCase).filter(InvestigationCase.case_id == case_id).first()
     if row is None:
         return
@@ -132,7 +144,7 @@ def _cache_status(db: Session, case_id: str, status: str | None = None, assessme
         row.status, changed = status, True
     if assessment and row.security_assessment != assessment:
         row.security_assessment, changed = assessment, True
-    if status in {"completed", "partial"} and row.lifecycle_status in {"new", "triage", "investigating"}:
+    if report_ready and status in {"completed", "partial"} and row.lifecycle_status in {"new", "triage", "investigating"}:
         row.lifecycle_status, changed = "awaiting_review", True
     if changed:
         db.commit()
@@ -171,9 +183,11 @@ async def list_investigations(
                 if result.code in {"AGENTS_UNAVAILABLE", "AGENTS_TIMEOUT", "AGENTS_NOT_CONFIGURED"}:
                     reachable = False
                 continue
-            if isinstance(result, dict) and result.get("status"):
-                row.status = result["status"]
-                if result["status"] in {"completed", "partial"} and row.lifecycle_status in {"new", "triage", "investigating"}:
+            if isinstance(result, dict):
+                eff = _effective_status(result)
+                if eff:
+                    row.status = eff
+                if result.get("report_ready") and eff in {"completed", "partial"} and row.lifecycle_status in {"new", "triage", "investigating"}:
                     row.lifecycle_status = "awaiting_review"
         db.commit()
     return {
@@ -225,7 +239,7 @@ async def investigation_status(case_id: str = Path(..., pattern=CASE_ID_PATTERN)
         data = await vigil_agents.status(case_id)
     except AgentsServiceError as exc:
         return _error(exc)
-    _cache_status(db, case_id, status=data.get("status"))
+    _cache_status(db, case_id, status=_effective_status(data), report_ready=bool(data.get("report_ready")))
     row = db.query(InvestigationCase).filter(InvestigationCase.case_id == case_id).first()
     return {"success": True, "data": data, "meta": {"case": _case_row(row) if row else None}}
 

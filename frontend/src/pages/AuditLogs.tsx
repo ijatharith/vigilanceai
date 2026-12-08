@@ -12,7 +12,6 @@ import {
   Pagination,
   Panel,
   Select,
-  SourceTag,
   Table,
   tdClass,
 } from "../components/ui";
@@ -31,6 +30,13 @@ const ACTION_LABEL: Record<string, string> = {
   "investigation.delete": "Deleted incident",
   "ai.model.update": "Changed agent model",
   "ai.model.probe": "Tested agent model",
+  "ai.provider.configure": "Configured AI provider key",
+  "ai.provider.remove": "Removed AI provider key",
+  "case.lifecycle.update": "Updated case lifecycle",
+  "response.request": "Requested SOAR response",
+  "response.decision": "Decided SOAR response",
+  "response.dispatch": "Dispatched SOAR response",
+  "response.complete": "Completed SOAR response",
   "response.delete": "Deleted response request",
 };
 
@@ -51,26 +57,34 @@ export default function AuditLogs() {
       <PageHeader
         title="Audit Logs"
         subtitle="Append-only record of analyst and system actions: alert syncs, investigations started and review decisions. Records cannot be edited or deleted."
-        tags={<SourceTag kind="live">Live · PostgreSQL</SourceTag>}
         actions={
-          <Button onClick={logs.reload} icon={<Icon.Refresh size={15} />}>
+          <Button onClick={logs.reload} loading={logs.loading && logs.settled} icon={<Icon.Refresh size={15} />}>
             Refresh
           </Button>
         }
       />
       <Panel>
-        <div className="grid gap-3 sm:grid-cols-[minmax(200px,280px)_minmax(160px,200px)]">
-          <Select label="Action" value={action} onChange={setAction} options={[{ value: "", label: "All actions" }, ...actions.map((a) => ({ value: a, label: ACTION_LABEL[a] ?? a }))]} />
-          <Select<"" | "success" | "failure">
-            label="Result"
-            value={result}
-            onChange={setResult}
-            options={[
-              { value: "", label: "All results" },
-              { value: "success", label: "Success" },
-              { value: "failure", label: "Failure" },
-            ]}
-          />
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-52 flex-1 sm:max-w-72">
+            <Select label="Action" value={action} onChange={setAction} options={[{ value: "", label: "All actions" }, ...actions.map((a) => ({ value: a, label: ACTION_LABEL[a] ?? a }))]} />
+          </div>
+          <div className="min-w-40 sm:w-48">
+            <Select<"" | "success" | "failure">
+              label="Result"
+              value={result}
+              onChange={setResult}
+              options={[
+                { value: "", label: "All results" },
+                { value: "success", label: "Success" },
+                { value: "failure", label: "Failure" },
+              ]}
+            />
+          </div>
+          {(action || result) && (
+            <Button variant="ghost" onClick={() => { setAction(""); setResult(""); }}>
+              Clear
+            </Button>
+          )}
         </div>
         {logs.error ? (
           <ErrorState error={logs.error} onRetry={logs.reload} />

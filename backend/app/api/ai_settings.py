@@ -4,7 +4,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Path, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
@@ -13,6 +13,7 @@ from app.services.audit import record_audit
 
 router = APIRouter()
 AgentId = Literal["orchestrator", "triage", "malware", "hunter"]
+ProviderId = Literal["nvidia", "deepseek", "openai", "openrouter"]
 
 
 class ModelAssignmentRequest(BaseModel):
@@ -26,6 +27,10 @@ class ModelAssignmentRequest(BaseModel):
         if not value or any(ord(char) < 32 for char in value):
             raise ValueError("unsupported characters")
         return value
+
+
+class ProviderCredentialRequest(BaseModel):
+    api_key: SecretStr = Field(min_length=8, max_length=10_000)
 
 
 def _error(exc: AgentsServiceError) -> JSONResponse:
@@ -49,6 +54,35 @@ async def provider_models(
         return {"success": True, "data": await vigil_agents.models(provider_id, refresh=refresh)}
     except AgentsServiceError as exc:
         return _error(exc)
+
+
+@router.put("/providers/{provider_id}/credential")
+async def configure_provider(
+    body: ProviderCredentialRequest,
+    provider_id: ProviderId,
+    db: Session = Depends(get_db),
+):
+    try:
+        data = await vigil_agents.configure_provider(provider_id, body.api_key.get_secret_value())
+    except AgentsServiceError as exc:
+        record_audit(db, "ai.provider.configure", resource=provider_id, result="failure", context={"code": exc.code})
+        return _error(exc)
+    record_audit(db, "ai.provider.configure", resource=provider_id, context={"models_loaded": len(data.get("models", []))})
+    return {"success": True, "data": data}
+
+
+@router.delete("/providers/{provider_id}/credential")
+async def remove_provider_credential(
+    provider_id: ProviderId,
+    db: Session = Depends(get_db),
+):
+    try:
+        data = await vigil_agents.remove_provider_credential(provider_id)
+    except AgentsServiceError as exc:
+        record_audit(db, "ai.provider.remove", resource=provider_id, result="failure", context={"code": exc.code})
+        return _error(exc)
+    record_audit(db, "ai.provider.remove", resource=provider_id)
+    return {"success": True, "data": data}
 
 
 @router.put("/agents/{agent_id}/model")

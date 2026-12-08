@@ -13,6 +13,7 @@ export interface Toast {
 interface AppState {
   health: Health | undefined;
   healthError: ApiError | null;
+  healthLoading: boolean;
   reloadHealth: () => void;
   stats: DashboardStats | undefined;
   reloadStats: () => void;
@@ -43,6 +44,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => ({
       health: health.data,
       healthError: health.error,
+      healthLoading: health.loading,
       reloadHealth: health.reload,
       stats: stats.data,
       reloadStats: stats.reload,
@@ -50,7 +52,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       notify,
       dismiss,
     }),
-    [health.data, health.error, health.reload, stats.data, stats.reload, toasts, notify, dismiss],
+    [health.data, health.error, health.loading, health.reload, stats.data, stats.reload, toasts, notify, dismiss],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

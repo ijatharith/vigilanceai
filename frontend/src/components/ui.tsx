@@ -1,4 +1,5 @@
-import { useEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { Link } from "react-router";
 import type { ApiError } from "../lib/api";
 import { SEVERITY_LABEL, humanize, levelToSeverity } from "../lib/format";
 import type { Assessment, ReviewDecision, ServiceStatus, Severity } from "../lib/types";
@@ -52,7 +53,7 @@ export function Button({
       type="button"
       {...rest}
       disabled={disabled || loading}
-      className={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
+      className={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${
         size === "sm" ? "min-h-8 px-2.5 text-xs" : "min-h-10 px-3.5 text-[13px]"
       } ${btnClasses[variant]} ${className}`}
     >
@@ -80,26 +81,28 @@ export function Panel({
   return (
     <section className={`flex min-w-0 flex-col rounded-xl border border-line bg-surface ${className}`}>
       {(title || aside) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-4">
-          {title && <h2 className="m-0 text-[15px] font-semibold">{title}</h2>}
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-4 pt-4 sm:px-5 sm:pt-5">
+          {title && <h2 className="m-0 text-[15px] font-semibold tracking-[-0.01em]">{title}</h2>}
           {aside && <div className="flex items-center gap-2 text-xs text-muted">{aside}</div>}
         </div>
       )}
-      {description && <p className="m-0 px-5 pt-1 text-[13px] text-muted">{description}</p>}
-      <div className={`flex min-w-0 flex-col gap-3 p-5 ${title ? "pt-3.5" : ""} ${bodyClassName}`}>{children}</div>
+      {description && <p className="m-0 px-4 pt-1 text-[13px] leading-5 text-muted sm:px-5">{description}</p>}
+      <div className={`flex min-w-0 flex-col gap-3.5 p-4 sm:p-5 ${title || description ? "pt-3.5 sm:pt-4" : ""} ${bodyClassName}`}>{children}</div>
     </section>
   );
 }
 
 export function PageHeader({ title, subtitle, actions, tags }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; tags?: ReactNode }) {
   return (
-    <section className="flex flex-wrap items-end justify-between gap-4">
-      <div className="flex min-w-0 flex-col gap-1.5">
-        {tags && <div className="flex flex-wrap gap-2">{tags}</div>}
-        <h1 className="m-0 text-[28px] font-bold leading-tight">{title}</h1>
-        {subtitle && <p className="m-0 max-w-200 text-muted">{subtitle}</p>}
+    <section className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="m-0 text-[24px] font-bold leading-tight tracking-[-0.02em] sm:text-[28px]">{title}</h1>
+          {tags && <div className="flex flex-wrap items-center gap-2">{tags}</div>}
+        </div>
+        {subtitle && <p className="m-0 max-w-[70ch] text-[13.5px] leading-relaxed text-muted">{subtitle}</p>}
       </div>
-      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+      {actions && <div className="flex flex-none flex-wrap items-center gap-2 sm:pt-0.5">{actions}</div>}
     </section>
   );
 }
@@ -205,13 +208,13 @@ export function EmptyState({ title, children, icon, action }: { title: string; c
 }
 
 const ERROR_HINTS: Record<string, string> = {
-  BACKEND_UNREACHABLE: "Start the backend: cd backend; .\\venv\\Scripts\\Activate.ps1; uvicorn app.main:app --reload",
-  AGENTS_UNAVAILABLE: "Start the agents service: vigil serve --port 8100, and in a second shell: vigil worker",
-  AGENTS_NOT_CONFIGURED: "Set VIGIL_AGENTS_TOKEN in backend/.env to the agents service's VIGIL_API_TOKEN.",
-  AGENTS_AUTH_FAILED: "VIGIL_AGENTS_TOKEN in backend/.env does not match the agents service's VIGIL_API_TOKEN.",
-  DATABASE_UNAVAILABLE: "Check that PostgreSQL is running and DATABASE_URL in backend/.env is correct.",
-  WAZUH_INDEXER_UNAVAILABLE: "Check WAZUH_INDEXER_URL in backend/.env and that the Wazuh VM is running.",
-  WAZUH_MANAGER_UNAVAILABLE: "Check WAZUH_API_URL in backend/.env and that the Wazuh VM is running.",
+  BACKEND_UNREACHABLE: "Check that the Vigilance backend container is running and healthy.",
+  AGENTS_UNAVAILABLE: "Check that agents-api and agents-worker containers are running and healthy.",
+  AGENTS_NOT_CONFIGURED: "Set VIGIL_AGENTS_TOKEN in .env to match VIGIL_API_TOKEN.",
+  AGENTS_AUTH_FAILED: "VIGIL_AGENTS_TOKEN does not match the agents service token.",
+  DATABASE_UNAVAILABLE: "Check that PostgreSQL is running and DATABASE_URL is reachable.",
+  WAZUH_INDEXER_UNAVAILABLE: "Check wazuh-tunnel and that the Wazuh Indexer is active on VM100.",
+  WAZUH_MANAGER_UNAVAILABLE: "Check WAZUH_API_URL and that wazuh-manager is active on VM100.",
 };
 
 /** Error / disconnected / AI-unavailable state. Shows the safe backend code. */
@@ -254,18 +257,27 @@ export function Notice({ tone = "info", title, children }: { tone?: "info" | "wa
 
 // ---- Data display -------------------------------------------------------
 
-export function Kpi({ label, value, sub, loading, tone }: { label: string; value: ReactNode; sub?: ReactNode; loading?: boolean; tone?: "critical" | "warn" }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1.5 rounded-xl border border-line bg-surface p-4">
-      <span className="text-[12px] font-medium text-muted">{label}</span>
+export function Kpi({ label, value, sub, loading, tone, to }: { label: string; value: ReactNode; sub?: ReactNode; loading?: boolean; tone?: "critical" | "warn"; to?: string }) {
+  const inner = (
+    <>
+      <span className="truncate text-[12px] font-medium text-muted">{label}</span>
       {loading ? (
         <Skeleton className="h-8 w-16" />
       ) : (
-        <span className={`text-[30px] font-bold leading-none tabular-nums ${tone === "critical" ? "text-red-300" : tone === "warn" ? "text-warn" : ""}`}>{value}</span>
+        <span className={`text-[28px] font-bold leading-none tracking-[-0.02em] tabular-nums ${tone === "critical" ? "text-red-300" : tone === "warn" ? "text-warn" : "text-fg"}`}>{value}</span>
       )}
-      {sub && <span className="text-xs text-subtle">{sub}</span>}
-    </div>
+      {sub && <span className="truncate text-[11.5px] text-subtle">{sub}</span>}
+    </>
   );
+  const cls = "flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-line bg-surface p-4 text-left no-underline transition-colors duration-150";
+  if (to) {
+    return (
+      <Link to={to} className={`${cls} hover:border-accent/50 hover:bg-elevated/40`}>
+        {inner}
+      </Link>
+    );
+  }
+  return <div className={cls}>{inner}</div>;
 }
 
 export function KeyValue({ items }: { items: [ReactNode, ReactNode][] }) {
@@ -309,27 +321,34 @@ export function Table({ head, children, minWidth = "min-w-180" }: { head: ReactN
   );
 }
 
-export const tdClass = "px-3.5 py-3 align-middle";
-export const rowButtonClass = "cursor-pointer hover:bg-hover/50 focus-visible:bg-hover/50";
+export const tdClass = "px-4 py-3 align-middle";
+export const rowButtonClass = "cursor-pointer transition-colors duration-150 hover:bg-hover/50 focus-visible:bg-hover/50";
 
 export function Select<T extends string>({
   label,
   value,
   onChange,
   options,
+  disabled,
 }: {
   label: string;
   value: T;
   onChange: (v: T) => void;
   options: { value: T; label: string }[];
+  disabled?: boolean;
 }) {
+  const id = useId();
   return (
-    <label className="flex flex-col gap-1 text-xs text-muted">
-      {label}
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={id} className="text-xs font-medium text-muted">
+        {label}
+      </label>
       <select
+        id={id}
         value={value}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.value as T)}
-        className="min-h-10 rounded-lg border border-line bg-surface px-2.5 text-[13px] text-fg"
+        className="min-h-10 rounded-lg border border-line bg-bg px-3 text-[13px] text-fg transition-colors duration-150 hover:border-subtle focus:border-accent disabled:cursor-not-allowed disabled:opacity-50"
       >
         {options.map((o) => (
           <option key={o.value} value={o.value}>
@@ -337,22 +356,30 @@ export function Select<T extends string>({
           </option>
         ))}
       </select>
-    </label>
+    </div>
   );
 }
 
-export function TextInput({ label, ...rest }: { label: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+export function TextInput({ label, className = "", id: propId, ...rest }: { label: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+  const autoId = useId();
+  const id = propId ?? autoId;
   return (
-    <label className="flex flex-col gap-1 text-xs text-muted">
-      {label}
-      <input {...rest} className={`min-h-10 rounded-lg border border-line bg-surface px-3 text-[13px] text-fg placeholder:text-subtle ${rest.className ?? ""}`} />
-    </label>
+    <div className={`flex flex-col gap-1.5 ${className}`}>
+      <label htmlFor={id} className="text-xs font-medium text-muted">
+        {label}
+      </label>
+      <input
+        id={id}
+        {...rest}
+        className="min-h-10 w-full rounded-lg border border-line bg-bg px-3 text-[13px] text-fg transition-colors duration-150 placeholder:text-subtle hover:border-subtle focus:border-accent disabled:cursor-not-allowed disabled:opacity-50"
+      />
+    </div>
   );
 }
 
 export function Tabs<T extends string>({ value, onChange, tabs }: { value: T; onChange: (v: T) => void; tabs: { value: T; label: ReactNode }[] }) {
   return (
-    <div role="tablist" className="inline-flex flex-wrap gap-1 rounded-lg border border-line bg-surface p-1">
+    <div role="tablist" className="inline-flex self-start flex-wrap gap-1 rounded-lg border border-line bg-surface p-1">
       {tabs.map((t) => (
         <button
           key={t.value}
@@ -360,7 +387,7 @@ export function Tabs<T extends string>({ value, onChange, tabs }: { value: T; on
           type="button"
           aria-selected={value === t.value}
           onClick={() => onChange(t.value)}
-          className={`min-h-9 cursor-pointer rounded-md border-0 px-3 text-[13px] ${
+          className={`min-h-9 cursor-pointer rounded-md border-0 px-3 text-[13px] transition-colors duration-150 ${
             value === t.value ? "bg-elevated font-semibold text-fg" : "bg-transparent text-muted hover:text-fg"
           }`}
         >
@@ -375,13 +402,17 @@ export function Tabs<T extends string>({ value, onChange, tabs }: { value: T; on
 
 export function Drawer({ open, onClose, title, subtitle, children, footer }: { open: boolean; onClose: () => void; title: ReactNode; subtitle?: ReactNode; children: ReactNode; footer?: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   useEffect(() => {
     if (!open) return;
     const prev = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     ref.current?.focus();
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
     return () => {
+      document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKey);
       prev?.focus?.();
     };
@@ -389,17 +420,17 @@ export function Drawer({ open, onClose, title, subtitle, children, footer }: { o
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
-      <div className="absolute inset-0 bg-black/55" onClick={onClose} aria-hidden="true" />
-      <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" className="relative flex h-full w-full max-w-160 flex-col border-l border-line bg-surface shadow-2xl outline-none">
-        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+      <div className="absolute inset-0 bg-black/55 backdrop-blur-[1px]" onClick={onClose} aria-hidden="true" />
+      <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className="relative flex h-full w-full max-w-160 flex-col border-l border-line bg-surface shadow-2xl outline-none">
+        <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-4 sm:px-6">
           <div className="flex min-w-0 flex-col gap-1">
-            <h2 className="m-0 text-base font-semibold">{title}</h2>
+            <h2 id={titleId} className="m-0 text-base font-semibold">{title}</h2>
             {subtitle && <div className="text-xs text-muted">{subtitle}</div>}
           </div>
           <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close panel" icon={<Icon.Close size={16} />} />
         </div>
-        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5">{children}</div>
-        {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3.5">{footer}</div>}
+        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-5 sm:px-6">{children}</div>
+        {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-line px-4 py-3.5 sm:px-6">{footer}</div>}
       </div>
     </div>
   );
@@ -423,13 +454,17 @@ export function ConfirmDialog({
   onConfirm: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     ref.current?.focus();
     const onKey = (event: KeyboardEvent) => event.key === "Escape" && !busy && onCancel();
     window.addEventListener("keydown", onKey);
     return () => {
+      document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKey);
       previous?.focus?.();
     };
@@ -437,10 +472,10 @@ export function ConfirmDialog({
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/60" onClick={() => !busy && onCancel()} aria-hidden="true" />
-      <div ref={ref} tabIndex={-1} role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" className="relative w-full max-w-md rounded-xl border border-line bg-surface p-5 shadow-2xl outline-none">
-        <h2 id="confirm-title" className="m-0 text-base font-semibold">{title}</h2>
-        <div className="mt-2 text-[13px] text-muted">{children}</div>
+      <div className="absolute inset-0 bg-black/60 backdrop-blur-[1px]" onClick={() => !busy && onCancel()} aria-hidden="true" />
+      <div ref={ref} tabIndex={-1} role="alertdialog" aria-modal="true" aria-labelledby={titleId} className="relative w-full max-w-md rounded-xl border border-line bg-surface p-5 shadow-2xl outline-none">
+        <h2 id={titleId} className="m-0 text-base font-semibold">{title}</h2>
+        <div className="mt-2 text-[13px] leading-relaxed text-muted">{children}</div>
         <div className="mt-5 flex justify-end gap-2">
           <Button disabled={busy} onClick={onCancel}>Cancel</Button>
           <Button variant="danger" loading={busy} disabled={busy} onClick={onConfirm} icon={<Icon.Trash size={15} />}>{confirmLabel}</Button>

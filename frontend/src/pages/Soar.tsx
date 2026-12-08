@@ -1,12 +1,12 @@
-import { useMemo, useState } from "react";
-import { Link } from "react-router";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router";
 import { Icon } from "../components/icons";
 import { CaseLink } from "../components/investigation";
 import { AssessmentBadge, Badge, Button, ConfirmDialog, EmptyState, ErrorState, LoadingRows, Mono, Notice, PageHeader, Panel, ReviewBadge, Select, SourceTag, TextInput } from "../components/ui";
 import { api, ApiError, post } from "../lib/api";
 import { useApp } from "../lib/appContext";
 import { formatDateTime, formatRelative, humanize } from "../lib/format";
-import type { Recommendation, ResponseRequest } from "../lib/types";
+import type { CaseRow, Recommendation, ResponseRequest } from "../lib/types";
 import { useApi } from "../lib/useApi";
 
 type Action = ResponseRequest["action_type"];
@@ -19,15 +19,27 @@ const ACTIONS: { value: Action; label: string; target: string }[] = [
 ];
 
 export default function Soar() {
+  const [params] = useSearchParams();
   const { notify } = useApp();
   const recs = useApi<Recommendation[]>("/ai/recommendations?limit=30");
-  const requests = useApi<ResponseRequest[]>("/soar/requests?limit=100");
-  const [caseId, setCaseId] = useState("");
+  const cases = useApi<CaseRow[]>("/ai/investigations?limit=50");
+  const requests = useApi<ResponseRequest[]>("/soar/requests?limit=100", { interval: 15_000 });
+  const [caseId, setCaseId] = useState(params.get("case_id") ?? "");
   const [action, setAction] = useState<Action>("document_finding");
   const [target, setTarget] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ResponseRequest | null>(null);
+
+  useEffect(() => {
+    const pre = params.get("case_id");
+    if (pre) setCaseId(pre);
+  }, [params]);
+
+  const dryRunDefault = requests.meta.dry_run_default !== false;
+  const caseValid = /^case-[0-9a-f]{12}$/.test(caseId);
+  const canCreate = !busy && caseValid && target.trim().length > 0 && reason.trim().length >= 10;
+  const refreshAll = () => { requests.reload(); recs.reload(); cases.reload(); };
 
   const pending = (requests.data ?? []).filter((item) => item.status === "pending_approval");
   const history = (requests.data ?? []).filter((item) => item.status !== "pending_approval");
@@ -57,11 +69,11 @@ export default function Soar() {
     setBusy(`${requestId}:${decision}`);
     try {
       const result = await post<ResponseRequest>(`/soar/requests/${requestId}/decision`, { decision, note: "Decision recorded in the Vigilance website." });
-      const dispatched = result.data.status === "dispatched";
+      const accepted = ["dispatched", "dry_run_completed", "succeeded"].includes(result.data.status);
       notify({
-        tone: decision === "reject" ? "info" : dispatched ? "ok" : "fail",
-        title: decision === "reject" ? "Request rejected" : dispatched ? "Approved and dispatched" : "Approved, but not dispatched",
-        body: decision === "reject" ? "No action was executed." : dispatched ? "n8n accepted the allowlisted request. Check execution history for the result." : String(result.data.result.error ?? "n8n did not accept the request. You can retry it from execution history."),
+        tone: decision === "reject" ? "info" : accepted ? "ok" : "fail",
+        title: decision === "reject" ? "Request rejected" : result.data.status === "dry_run_completed" ? "Approved and dry-run completed" : accepted ? "Approved and dispatched" : "Approved, but not dispatched",
+        body: decision === "reject" ? "No action was executed." : accepted ? "n8n processed the allowlisted request. Check execution history for the result." : String(result.data.result.error ?? "n8n did not accept the request. You can retry it from execution history."),
       });
       requests.reload();
     } catch (error) {
@@ -76,8 +88,8 @@ export default function Soar() {
     setBusy(`${requestId}:retry`);
     try {
       const result = await post<ResponseRequest>(`/soar/requests/${requestId}/dispatch`);
-      const dispatched = result.data.status === "dispatched";
-      notify({ tone: dispatched ? "ok" : "fail", title: dispatched ? "Request dispatched" : "Dispatch failed", body: dispatched ? "n8n accepted the request." : String(result.data.result.error ?? "n8n did not accept the request.") });
+      const accepted = ["dispatched", "dry_run_completed", "succeeded"].includes(result.data.status);
+      notify({ tone: accepted ? "ok" : "fail", title: accepted ? "Request dispatched" : "Dispatch failed", body: accepted ? "n8n processed the request." : String(result.data.result.error ?? "n8n did not accept the request.") });
       requests.reload();
     } catch (error) {
       const err = error as ApiError;
@@ -106,8 +118,21 @@ export default function Soar() {
 
   return (
     <>
-      <PageHeader title="Response automation" subtitle="Turn a reviewed recommendation into an approval request, then track exactly what n8n did." tags={<SourceTag kind="live">Approval-gated n8n workflow</SourceTag>} />
-      <Notice tone="warn" title="Dry-run safety is enabled by default">Approval proves the workflow and audit path, but endpoint-changing adapters remain blocked while <span className="font-mono">N8N_DRY_RUN=true</span>. AI agents cannot call this workflow directly.</Notice>
+      <PageHeader
+        title="Response automation"
+        subtitle="Turn a reviewed recommendation into an approval request, then track exactly what n8n did."
+        tags={<SourceTag kind={dryRunDefault ? "demo" : "live"}>{dryRunDefault ? "Dry-run mode" : "Live adapters enabled"}</SourceTag>}
+        actions={
+          <Button onClick={refreshAll} loading={(requests.loading || recs.loading) && requests.settled} icon={<Icon.Refresh size={15} />}>
+            Refresh
+          </Button>
+        }
+      />
+      {dryRunDefault && (
+        <Notice tone="warn" title="Dry-run safety is enabled">
+          Approval exercises the full n8n workflow and audit trail, while endpoint-changing adapters remain blocked under <Mono>N8N_DRY_RUN=true</Mono>. AI agents cannot call this workflow directly.
+        </Notice>
+      )}
 
       <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(320px,1fr)]">
         <div className="flex flex-col gap-5">
@@ -129,20 +154,61 @@ export default function Soar() {
             ))}</ul> : <EmptyState title="No decisions yet">Approved, rejected and completed requests appear here.</EmptyState>}
           </Panel>
 
-          <Panel title="Investigation recommendations" description="These are AI suggestions, not response requests.">
+          <Panel title="Investigation recommendations" description="These are AI suggestions, not response requests. Click “Use in form” to pre-fill a request.">
             {recs.error ? <ErrorState error={recs.error} onRetry={recs.reload} /> : !recs.settled ? <LoadingRows rows={4} /> : grouped.length ? <ul className="m-0 flex list-none flex-col gap-3 p-0">{grouped.map(([id, items]) => (
-              <li key={id} className="rounded-lg border border-line p-3"><div className="mb-2 flex flex-wrap items-center gap-2"><CaseLink caseId={id} /><AssessmentBadge value={items[0].security_assessment} /><ReviewBadge value={items[0].review_decision} /></div><ul className="m-0 pl-5 text-[13px]">{items.map((item) => <li key={item.id}>{item.recommendation}</li>)}</ul></li>
+              <li key={id} className="rounded-lg border border-line p-3.5">
+                <div className="mb-2 flex flex-wrap items-center gap-2">
+                  <CaseLink caseId={id} />
+                  <AssessmentBadge value={items[0].security_assessment} />
+                  <ReviewBadge value={items[0].review_decision} />
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="ml-auto text-accent"
+                    onClick={() => {
+                      setCaseId(id);
+                      setReason(items[0].recommendation);
+                      notify({ tone: "info", title: "Form pre-filled", body: `Loaded ${id}. Choose an action and target to submit.` });
+                    }}
+                  >
+                    Use in form
+                  </Button>
+                </div>
+                <ul className="m-0 flex flex-col gap-1 pl-5 text-[13px] text-muted">{items.map((item) => <li key={item.id}>{item.recommendation}</li>)}</ul>
+              </li>
             ))}</ul> : <EmptyState title="No recommendations yet">They appear after an AI investigation completes.</EmptyState>}
           </Panel>
         </div>
 
-        <Panel title="Create approval request" description="Use the exact target from the reviewed case evidence.">
-          <TextInput label="Case ID" value={caseId} onChange={(event) => setCaseId(event.target.value)} placeholder="case-0123456789ab" />
+        <Panel title="Create approval request" description="Select an investigated case and enter the exact target from the evidence.">
+          {(cases.data?.length ?? 0) > 0 && (
+            <Select
+              label="Select case"
+              value={cases.data?.some((c) => c.case_id === caseId) ? caseId : ""}
+              onChange={(v) => v && setCaseId(v)}
+              options={[
+                { value: "", label: "Choose a case…" },
+                ...(cases.data ?? []).map((c) => ({
+                  value: c.case_id,
+                  label: `${c.case_id} · ${(c.alert_summary ?? "Manual alert").slice(0, 44)}`,
+                })),
+              ]}
+            />
+          )}
+          <TextInput label="Case ID" value={caseId} onChange={(event) => setCaseId(event.target.value.trim())} placeholder="case-0123456789ab" />
           <Select label="Action" value={action} onChange={setAction} options={ACTIONS.map((item) => ({ value: item.value, label: item.label }))} />
-          <TextInput label={ACTIONS.find((item) => item.value === action)?.target ?? "Target"} value={target} onChange={(event) => setTarget(event.target.value)} />
-          <label className="flex flex-col gap-1 text-xs text-muted">Reason and expected outcome<textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={5} maxLength={1000} className="rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg" placeholder="Explain the evidence and why this action is appropriate." /></label>
-          <Button variant="primary" loading={busy === "create"} disabled={!!busy || !/^case-[0-9a-f]{12}$/.test(caseId) || !target.trim() || reason.trim().length < 10} onClick={create}>Request approval</Button>
-          <p className="m-0 text-xs text-subtle">Creating a request does not execute it. Another explicit approval step is always required.</p>
+          <TextInput label={ACTIONS.find((item) => item.value === action)?.target ?? "Target"} value={target} onChange={(event) => setTarget(event.target.value)} placeholder={action === "block_ip" ? "e.g. 203.0.113.7" : action === "isolate_endpoint" || action === "collect_forensics" ? "e.g. 003" : "Enter target"} />
+          <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
+            Reason and expected outcome (min 10 chars)
+            <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={4} maxLength={1000} className="rounded-lg border border-line bg-bg px-3 py-2 text-[13px] font-normal text-fg placeholder:text-subtle hover:border-subtle focus:border-accent" placeholder="Explain the evidence and why this action is appropriate." />
+          </label>
+          <Button variant="primary" loading={busy === "create"} disabled={!canCreate} onClick={create}>Request approval</Button>
+          {!canCreate && !busy && (
+            <p className="m-0 text-xs text-subtle">
+              {!caseValid ? "Select or enter a valid case ID." : !target.trim() ? "Enter a target for this action." : "Enter at least 10 characters explaining the reason."}
+            </p>
+          )}
+          <p className="m-0 text-xs text-subtle">Creating a request does not execute it. A separate explicit approval step is always required.</p>
         </Panel>
       </div>
       <ConfirmDialog open={!!deleteTarget} title="Delete this response request?" busy={busy === `${deleteTarget?.request_id}:delete`} onCancel={() => setDeleteTarget(null)} onConfirm={remove}>

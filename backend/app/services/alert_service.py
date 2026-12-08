@@ -33,8 +33,12 @@ def save_alerts(db: Session, alerts: list[dict]) -> dict[str, int]:
 
     dialect = db.get_bind().dialect.name
     if dialect == "postgresql":
-        statement = pg_insert(Alert).values(rows).on_conflict_do_nothing(index_elements=[Alert.alert_id])
-    elif dialect == "sqlite":
+        # psycopg3 returns rowcount=-1 on ON CONFLICT DO NOTHING without RETURNING.
+        statement = pg_insert(Alert).values(rows).on_conflict_do_nothing(index_elements=[Alert.alert_id]).returning(Alert.alert_id)
+        inserted = len(db.execute(statement).scalars().all())
+        db.commit()
+        return {"inserted": inserted, "skipped": invalid + len(rows) - inserted}
+    if dialect == "sqlite":
         statement = sqlite_insert(Alert).values(rows).on_conflict_do_nothing(index_elements=[Alert.alert_id])
     else:
         existing = {value for (value,) in db.query(Alert.alert_id).filter(Alert.alert_id.in_([row["alert_id"] for row in rows])).all()}

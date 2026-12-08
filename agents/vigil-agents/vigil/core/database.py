@@ -248,7 +248,15 @@ class VigilStore:
             for call in result.tool_calls:
                 call_values = dict(call_id=call.call_id, run_id=result.run_id, agent_id=result.agent_id, tool_name=call.tool_name, status=call.status, call_json=call.model_dump_json())
                 self._upsert(conn, self.tool_calls, self.tool_calls.c.call_id == call.call_id, call_values)
-            conn.execute(update(self.cases).where(self.cases.c.case_id == result.case_id).values(status=result.run_status.value, updated_at=_now()))
+            # Only finalize case status once no worker job or parent orchestration is still running.
+            has_active_job = conn.execute(
+                select(self.jobs.c.job_id).where(and_(self.jobs.c.case_id == result.case_id, self.jobs.c.status.in_(["queued", "running"]))).limit(1)
+            ).first()
+            has_delegation = result.agent_id != "orchestrator" and conn.execute(
+                select(self.delegations.c.id).where(self.delegations.c.case_id == result.case_id).limit(1)
+            ).first() is not None
+            if not has_active_job and not has_delegation:
+                conn.execute(update(self.cases).where(self.cases.c.case_id == result.case_id).values(status=result.run_status.value, updated_at=_now()))
 
     def results_for_case(self, case_id: str) -> list[AgentResult]:
         stmt = select(self.agent_runs.c.result_json).where(self.agent_runs.c.case_id == case_id).order_by(self.agent_runs.c.started_at)

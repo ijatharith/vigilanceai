@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
 
-from vigil.core.models import AgentDependencies, AgentRequest, AgentResult, AgentStatus, CaseContext, RuntimeResult
+from vigil.core.models import AgentDependencies, AgentRequest, AgentResult, AgentStatus, CaseContext, ObservedFact, RuntimeResult
 from vigil.core.skills import Skill
 from vigil.core.tool_registry import ToolDefinition, ToolRegistry
 
@@ -43,6 +43,29 @@ class BaseAgent(ABC):
 
     @abstractmethod
     def interpret_result(self, context: CaseContext, runtime_result: RuntimeResult, started_at: datetime) -> AgentResult: ...
+
+    _FALLBACK_NARRATIVE = "Investigation ended without a usable model conclusion."
+
+    @classmethod
+    def model_narrative(cls, context: CaseContext, runtime_result: RuntimeResult) -> str | None:
+        if context.model_provider == "offline":
+            return None
+        text = (runtime_result.narrative or "").strip()
+        if not text or text == cls._FALLBACK_NARRATIVE:
+            return None
+        return text[:2000]
+
+    @classmethod
+    def model_inference_fact(
+        cls,
+        context: CaseContext,
+        runtime_result: RuntimeResult,
+        evidence_ids: list[str],
+    ) -> ObservedFact | None:
+        text = cls.model_narrative(context, runtime_result)
+        if not text:
+            return None
+        return ObservedFact(statement=text, evidence_ids=evidence_ids, kind="model_inference")
 
     def after_persist(self, result: AgentResult, context: CaseContext) -> None:
         """Optional final lifecycle hook. The Orchestrator persists a CaseReport here."""

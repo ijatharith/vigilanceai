@@ -15,6 +15,7 @@ import {
   ServiceDot,
   SourceTag,
   Tabs,
+  TextInput,
 } from "../components/ui";
 import { api, ApiError, post } from "../lib/api";
 import { useApp } from "../lib/appContext";
@@ -42,21 +43,87 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
   const allProviders = [providers.offline, ...providers.providers];
   const [provider, setProvider] = useState(agent.provider || "offline");
   const [model, setModel] = useState(agent.model_id || "");
+  const [apiKey, setApiKey] = useState("");
+  const [credentialReady, setCredentialReady] = useState(
+    provider === "offline" || !!allProviders.find((item) => item.provider_id === provider)?.configured,
+  );
+  const [credentialBusy, setCredentialBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [probing, setProbing] = useState(false);
-  const catalog = useApi<{ provider_id: string; models: ModelInfo[]; stale: boolean }>(`/ai/providers/${provider}/models`);
-  const selectedProvider = allProviders.find((item) => item.provider_id === provider);
+  const [forceRefresh, setForceRefresh] = useState(false);
+  const catalog = useApi<{ provider_id: string; models: ModelInfo[]; stale: boolean }>(
+    credentialReady ? `/ai/providers/${provider}/models${forceRefresh ? "?refresh=true" : ""}` : null,
+  );
   const changed = provider !== agent.provider || model !== agent.model_id;
+  const refreshModels = () => {
+    if (forceRefresh) catalog.reload();
+    else setForceRefresh(true);
+  };
 
   useEffect(() => {
     setProvider(agent.provider || "offline");
     setModel(agent.model_id || "");
-  }, [agent.provider, agent.model_id]);
+    setCredentialReady(
+      (agent.provider || "offline") === "offline" ||
+        !!allProviders.find((item) => item.provider_id === (agent.provider || "offline"))?.configured,
+    );
+  }, [agent.provider, agent.model_id, providers]);
 
   useEffect(() => {
     const models = catalog.data?.models ?? [];
-    if (!models.some((item) => item.model_id === model)) setModel(models[0]?.model_id ?? "");
+    if (models.length && !models.some((item) => item.model_id === model)) setModel(models[0]?.model_id ?? "");
   }, [catalog.data, model]);
+
+  const chooseProvider = (value: string) => {
+    const configured = value === "offline" || !!allProviders.find((item) => item.provider_id === value)?.configured;
+    setProvider(value);
+    setModel(value === "offline" ? "deterministic-readonly-v1" : "");
+    setApiKey("");
+    setForceRefresh(false);
+    setCredentialReady(configured);
+  };
+
+  const saveCredential = async () => {
+    if (provider === "offline" || !apiKey.trim()) return;
+    setCredentialBusy(true);
+    try {
+      const result = await api<{ provider_id: string; configured: boolean; models: ModelInfo[] }>(`/ai/providers/${provider}/credential`, {
+        method: "PUT",
+        body: JSON.stringify({ api_key: apiKey }),
+      });
+      setApiKey("");
+      setCredentialReady(true);
+      setModel(result.data.models[0]?.model_id ?? "");
+      notify({ tone: "ok", title: "Provider connected", body: `${result.data.models.length} models loaded. The API key remains on the server.` });
+      onSaved();
+    } catch (error) {
+      const err = error as ApiError;
+      notify({ tone: "fail", title: "Provider connection failed", body: `${err.message} (${err.code})` });
+    } finally {
+      setCredentialBusy(false);
+    }
+  };
+
+  const removeCredential = async () => {
+    if (provider === "offline") return;
+    setCredentialBusy(true);
+    try {
+      const res = await api<{ provider_id: string; configured: boolean }>(`/ai/providers/${provider}/credential`, { method: "DELETE" });
+      setApiKey("");
+      setCredentialReady(res.data.configured);
+      notify({
+        tone: "info",
+        title: "UI credential removed",
+        body: res.data.configured ? "Provider still falls back to an environment API key in .env." : "Provider key cleared.",
+      });
+      onSaved();
+    } catch (error) {
+      const err = error as ApiError;
+      notify({ tone: "fail", title: "Could not remove key", body: `${err.message} (${err.code})` });
+    } finally {
+      setCredentialBusy(false);
+    }
+  };
 
   const save = async () => {
     setSaving(true);
@@ -97,17 +164,32 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
           {agent.agent_id === "orchestrator" && <Badge tone="primary">Coordinates specialists</Badge>}
         </div>
       </div>
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <Select label="Provider" value={provider} onChange={(value) => { setProvider(value); setModel(""); }} options={allProviders.map((item) => ({ value: item.provider_id, label: `${item.display_name}${item.configured ? "" : " (key missing)"}` }))} />
-        <Select label="Model" value={model} onChange={setModel} options={(catalog.data?.models ?? []).map((item) => ({ value: item.model_id, label: item.display_name }))} />
-      </div>
-      {catalog.error && <ErrorState error={catalog.error} onRetry={catalog.reload} title="Model catalog unavailable" />}
+      <Select label="1. Provider" value={provider} onChange={chooseProvider} options={allProviders.map((item) => ({ value: item.provider_id, label: `${item.display_name}${item.configured ? " · connected" : " (key missing)"}` }))} />
+      {provider === "offline" ? (
+        <Badge tone="ok">2. No API key required</Badge>
+      ) : (
+        <div className="flex flex-wrap items-end gap-2">
+          <TextInput label={credentialReady ? "2. API key (enter a new key to replace it)" : "2. API key"} type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={credentialReady ? "Configured on server" : "Paste provider API key"} className="min-w-60 flex-1" />
+          <Button loading={credentialBusy} disabled={!apiKey.trim()} onClick={saveCredential}>{credentialReady ? "Replace key" : "Connect & load"}</Button>
+          {credentialReady && (
+            <Button variant="ghost" className="text-muted hover:bg-fail-bg/60 hover:text-fail" disabled={credentialBusy} onClick={removeCredential}>
+              Remove UI key
+            </Button>
+          )}
+        </div>
+      )}
+      {!credentialReady && provider !== "offline" ? (
+        <Notice title="Connect this provider">Enter its API key. After validation, every model returned by the provider will be listed here.</Notice>
+      ) : catalog.error ? (
+        <ErrorState error={catalog.error} onRetry={refreshModels} title="Model catalog unavailable" />
+      ) : (
+        <Select label="3. Model" value={model} onChange={setModel} options={(catalog.data?.models ?? []).map((item) => ({ value: item.model_id, label: item.display_name }))} />
+      )}
       {catalog.data?.stale && <Notice tone="warn" title="Using cached catalog">The provider could not be reached, so the last successful model list is shown.</Notice>}
-      {selectedProvider && !selectedProvider.configured && provider !== "offline" && <Notice tone="warn" title="Provider key missing">Configure this provider's server-side API key before assigning its models.</Notice>}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="primary" loading={saving} disabled={!model || saving || !changed || selectedProvider?.configured === false} onClick={save}>Save assignment</Button>
+        <Button size="sm" variant="primary" loading={saving} disabled={!credentialReady || !model || saving || !changed} onClick={save}>4. Save assignment</Button>
         <Button size="sm" loading={probing} disabled={saving || probing || !model || changed} onClick={probe}>Test saved model</Button>
-        <Button size="sm" variant="ghost" disabled={catalog.loading} onClick={catalog.reload} icon={<Icon.Refresh size={14} />}>Refresh models</Button>
+        <Button size="sm" variant="ghost" disabled={catalog.loading || !credentialReady} onClick={refreshModels} icon={<Icon.Refresh size={14} />}>Refresh models</Button>
       </div>
       {changed && <span className="text-[11px] text-subtle">Save this assignment before testing it. New agent runs read the latest saved assignment.</span>}
       <details className="text-xs text-muted">
@@ -121,16 +203,17 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
 
 export default function Settings() {
   const [tab, setTab] = useState<Tab>("integrations");
-  const { health, reloadHealth } = useApp();
+  const { health, healthLoading, reloadHealth } = useApp();
   const cfg = useApi<IntegrationSettings>("/settings/integrations");
   const agents = useApi<{ agents: AgentInfo[] }>(tab === "agents" ? "/ai/agents" : null);
   const providers = useApi<ProviderPayload>(tab === "agents" ? "/ai/providers" : null);
   const c = cfg.data;
   const sv = health?.services;
+  const refresh = () => { reloadHealth(); cfg.reload(); agents.reload(); providers.reload(); };
 
   return (
     <>
-      <PageHeader title="Settings" subtitle="Connect services and choose the cloud model used by each AI specialist. Secrets remain on the server." actions={<Button onClick={() => { reloadHealth(); cfg.reload(); }} icon={<Icon.Refresh size={15} />}>Recheck connections</Button>} />
+      <PageHeader title="Settings" subtitle="Connect services and choose the cloud model used by each AI specialist. Secrets remain on the server." actions={<Button onClick={refresh} loading={healthLoading || cfg.loading || agents.loading || providers.loading} icon={<Icon.Refresh size={15} />}>Recheck connections</Button>} />
       <Tabs<Tab> value={tab} onChange={setTab} tabs={[{ value: "integrations", label: "Integrations" }, { value: "agents", label: "AI models" }, { value: "security", label: "Security" }, { value: "about", label: "About" }]} />
 
       {tab === "integrations" && (cfg.error ? <ErrorState error={cfg.error} onRetry={cfg.reload} /> : !c ? <LoadingRows rows={6} /> : (
@@ -140,14 +223,14 @@ export default function Settings() {
           <IntegrationCard title="AI agent service" check={sv?.vigil_agents} env="VIGIL_AGENTS_*"><KeyValue items={[["Address", <Mono>{c.vigil_agents.url ?? "Not set"}</Mono>], ["Internal token", <Secret ok={c.vigil_agents.token_configured} />], ["Evidence mode", String(sv?.vigil_agents.detail.connector_mode ?? "Unknown")]]} /></IntegrationCard>
           <IntegrationCard title="PostgreSQL" check={sv?.database} env="DATABASE_URL"><KeyValue items={[["Connection", <Mono>{c.database.url ?? "Not set"}</Mono>], ["Stores", "Alerts, cases, model assignments, agent evidence, response approvals and audit history"]]} /></IntegrationCard>
           <IntegrationCard title="n8n response workflow" check={sv?.n8n} env="N8N_*"><KeyValue items={[["Configured", c.soar.n8n_configured ? "Yes" : "No"], ["Execution mode", c.soar.dry_run ? <Badge tone="warn">Dry run</Badge> : <Badge tone="ok">Live adapters enabled</Badge>], ["Safety", "Only approved, allowlisted requests are dispatched"]]} /><p className="m-0 text-[13px] text-muted">{c.soar.note}</p></IntegrationCard>
-          <Panel title="Cloud model credentials" aside={<SourceTag kind="cached">Environment only</SourceTag>}><p className="m-0 text-[13px] text-muted">Set only the provider keys you use in the root <Mono>.env</Mono>. The website can select models but cannot read, replace, or reveal API keys.</p></Panel>
+          <Panel title="Cloud model credentials" aside={<SourceTag kind="cached">Server-side only</SourceTag>}><p className="m-0 text-[13px] text-muted">Open the AI models tab, choose a provider, and enter its API key (or set keys in <Mono>.env</Mono>). Keys are write-only, stored in the protected agents configuration volume, and never returned to the browser.</p></Panel>
         </div>
       ))}
 
       {tab === "agents" && (
         <Panel title="Model assignments" description="Each agent can use a different provider and model. Changes apply to new runs; existing reports keep their original model record.">
           {agents.error ? <ErrorState error={agents.error} onRetry={agents.reload} title="AI service unavailable" /> : providers.error ? <ErrorState error={providers.error} onRetry={providers.reload} title="Provider settings unavailable" /> : !agents.data || !providers.data ? <LoadingRows rows={4} /> : (
-            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">{agents.data.agents.map((agent) => <ModelAssignmentCard key={`${agent.agent_id}-${agent.provider}-${agent.model_id}`} agent={agent} providers={providers.data!} onSaved={agents.reload} />)}</div>
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">{agents.data.agents.map((agent) => <ModelAssignmentCard key={`${agent.agent_id}-${agent.provider}-${agent.model_id}`} agent={agent} providers={providers.data!} onSaved={() => { agents.reload(); providers.reload(); }} />)}</div>
           )}
         </Panel>
       )}
@@ -155,7 +238,7 @@ export default function Settings() {
       {tab === "security" && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           <Panel title="Deployment boundary"><Notice tone="warn" title="Local operator deployment">The application API and administration services are bound to localhost by Docker. Put an identity-aware reverse proxy in front before allowing remote users.</Notice></Panel>
-          <Panel title="Enforced safeguards"><KeyValue items={[["AI tools", "Read-only and scope bounded"], ["Response", "Human approval plus an action allowlist"], ["Default execution", "Dry run"], ["Audit", "Append-only application events"], ["Secrets", "Server environment only"]]} /></Panel>
+          <Panel title="Enforced safeguards"><KeyValue items={[["AI tools", "Read-only and scope bounded"], ["Response", "Human approval plus an action allowlist"], ["Default execution", "Dry run"], ["Audit", "Append-only application events"], ["Secrets", "Write-only server storage; never returned to the UI"]]} /></Panel>
         </div>
       )}
 

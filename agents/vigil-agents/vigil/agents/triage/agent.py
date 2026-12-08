@@ -53,12 +53,16 @@ class TriageAgent(BaseAgent):
                 facts.append(ObservedFact(statement="An event with an unrecognized Wazuh layout was preserved for analyst review.", evidence_ids=[event.evidence_id], claims=[EvidenceClaim(evidence_id=event.evidence_id, field_path="normalized_event_kind", expected_value="unknown")]))
         suspicious = bool(summary.failed_auth_events and summary.successful_auth_events)
         gaps = [] if runtime_result.evidence else ["No matching events were returned; this is an evidence gap, not an all-clear result."]
-        gaps.append("Authorization of the successful login was not established by the available telemetry.")
+        if summary.successful_auth_events:
+            gaps.append("Authorization of the successful login was not established by the available telemetry.")
+        if inference := self.model_inference_fact(context, runtime_result, [e.evidence_id for e in runtime_result.evidence]):
+            facts.append(inference)
         return AgentResult(
             case_id=context.case_id, agent_id=self.agent_id, run_id=context.run_id,
             run_status=AgentStatus.PARTIAL if runtime_result.errors else AgentStatus.COMPLETED,
             security_assessment=SecurityAssessment.SUSPICIOUS if suspicious else SecurityAssessment.UNKNOWN,
             model_provider=context.model_provider, model_id=context.model_id,
+            narrative=self.model_narrative(context, runtime_result),
             observed_facts=facts,
             hypotheses=[Hypothesis(statement="The sequence may warrant investigation, but successful password guessing and unauthorized access are not proven.", status="inconclusive", supporting_evidence_ids=[e.evidence_id for e in runtime_result.evidence])],
             evidence_refs=references(runtime_result.evidence), evidence_gaps=gaps,

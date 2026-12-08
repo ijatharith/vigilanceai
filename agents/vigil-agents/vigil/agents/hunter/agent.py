@@ -37,11 +37,14 @@ class HunterAgent(BaseAgent):
         gaps = ["Asset ownership and expected service behavior were not available."]
         if not runtime_result.evidence:
             gaps.append("No events were returned; telemetry coverage may be incomplete.")
+        if inference := self.model_inference_fact(context, runtime_result, [e.evidence_id for e in runtime_result.evidence]):
+            facts.append(inference)
         return AgentResult(
             case_id=context.case_id, agent_id=self.agent_id, run_id=context.run_id,
             run_status=AgentStatus.PARTIAL if runtime_result.errors else AgentStatus.COMPLETED,
             security_assessment=SecurityAssessment.INCONCLUSIVE,
             model_provider=context.model_provider, model_id=context.model_id,
+            narrative=self.model_narrative(context, runtime_result),
             observed_facts=facts, hypotheses=hypotheses, evidence_refs=references(runtime_result.evidence),
             evidence_gaps=gaps, tool_calls=runtime_result.tool_calls,
             recommendations=["Validate whether the shared destination is an approved service.", "Extend the bounded hunt with DNS and process telemetry after analyst approval."],
