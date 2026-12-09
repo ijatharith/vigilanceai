@@ -222,7 +222,7 @@ export default function Soar() {
           </Panel>
 
           <Panel title="Execution history" description="Every decision and callback is stored in PostgreSQL and the audit log. Accepted by Wazuh only confirms Wazuh accepted the command for delivery — not that endpoint execution succeeded.">
-            {!requests.settled ? <LoadingRows rows={4} /> : history.length ? <ul className="m-0 flex list-none flex-col gap-2 p-0">{history.map((item) => (
+            {requests.error ? <ErrorState error={requests.error} onRetry={requests.reload} /> : !requests.settled ? <LoadingRows rows={4} /> : history.length ? <ul className="m-0 flex list-none flex-col gap-2 p-0">{history.map((item) => (
               <li key={item.request_id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-3 text-[13px]">
                 <Badge tone={statusTone(item)}>{responseStatusLabel(item)}</Badge><ModeBadge item={item} />{describe(item)}<CaseLink caseId={item.case_id} />
                 {item.undone_by && <Badge tone="primary" title={`Undo requested as ${item.undone_by}`}>Undo requested</Badge>}
@@ -280,15 +280,18 @@ export default function Soar() {
             <TextInput label="Case ID" value={caseId} onChange={(event) => setCaseId(event.target.value.trim())} placeholder="case-0123456789ab" />
             <Select label="Action" value={action} onChange={(value) => { setAction(value); setTarget(""); }} options={ACTIONS.map((item) => ({ value: item.value, label: item.label }))} />
             {spec.endpoint && (
-              <Select
-                label={live ? "Endpoint (live: allowlisted agents only)" : "Endpoint"}
-                value={agentId}
-                onChange={setAgentId}
-                options={[{ value: "", label: agents.settled ? "Choose a Wazuh agent" : "Loading agents…" }, ...agentList.map((agent) => ({
-                  value: agent.id,
-                  label: `${agent.id} · ${agent.name} (${agent.status})${live && !policy.data?.allowed_agents.includes(agent.id) ? " – not allowlisted" : ""}`,
-                }))]}
-              />
+              <>
+                <Select
+                  label={live ? "Endpoint (live: allowlisted agents only)" : "Endpoint"}
+                  value={agentId}
+                  onChange={setAgentId}
+                  options={[{ value: "", label: agents.settled ? (agents.error ? "Wazuh agents unavailable" : "Choose a Wazuh agent") : "Loading agents…" }, ...agentList.map((agent) => ({
+                    value: agent.id,
+                    label: `${agent.id} · ${agent.name} (${agent.status})${live && !policy.data?.allowed_agents.includes(agent.id) ? " – not allowlisted" : ""}`,
+                  }))]}
+                />
+                {agents.error && <p className="m-0 text-xs text-fail">{agents.error.message} ({agents.error.code})</p>}
+              </>
             )}
             {spec.target !== "none" && <TextInput label={spec.targetLabel ?? "Target"} value={target} onChange={(event) => setTarget(event.target.value)} />}
             <label className="flex flex-col gap-1 text-xs text-muted">Reason and expected outcome<textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={5} maxLength={1000} className="rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg" placeholder="Explain the evidence and why this action is appropriate." /></label>
