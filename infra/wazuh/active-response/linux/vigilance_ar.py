@@ -29,6 +29,7 @@ from typing import Callable, TextIO
 LOG_PATH = "/var/ossec/logs/active-responses.log"
 BASE_DIR = "/var/ossec/active-response"
 PROTECTED_NETS = ("192.168.0.0/24", "100.64.0.0/10")
+IPV4_SPECIAL_NETS = ("0.0.0.0/8", "224.0.0.0/3")
 PROTECTED_USERS = {"root", "izzat", "majdi", "administrator", "wazuh", "ossec", "docker"}
 REQUEST_ID = re.compile(r"^resp-[0-9a-f]{12}$")
 USER = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -59,6 +60,10 @@ def _check_ip(value: str) -> ipaddress._BaseAddress:
         network = ipaddress.ip_network(cidr)
         if address.version == network.version and address in network:
             raise Refused("protected ip")
+    if address.version == 4:
+        for cidr in IPV4_SPECIAL_NETS:
+            if address in ipaddress.ip_network(cidr):
+                raise Refused("protected ip")
     return address
 
 
@@ -70,7 +75,7 @@ def _ensure_chain(run: Runner, tool: str, chain: str, position_first: bool = Tru
     run([tool, "-N", chain])  # fails harmlessly when it already exists
     for hook in ("INPUT", "OUTPUT"):
         if run([tool, "-C", hook, "-j", chain]) != 0:
-            run([tool, "-I", hook, "1", "-j", chain])
+            _must_run(run, [tool, "-I", hook, "1", "-j", chain], "block_ip hook")
 
 
 def _rule(run: Runner, tool: str, chain: str, spec: list[str], add: bool) -> int:

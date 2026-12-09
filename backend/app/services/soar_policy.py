@@ -35,6 +35,7 @@ SCRIPT_FOR: dict[str, tuple[str, str]] = {
 
 _USER = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _AGENT = re.compile(r"^\d{3,5}$")
+_IPV4_SPECIAL = (ip_network("0.0.0.0/8"), ip_network("224.0.0.0/3"))
 
 
 class PolicyError(Exception):
@@ -53,6 +54,8 @@ def check_ip(value: str, protected: list[str]) -> str:
         address = address.ipv4_mapped
     if address.is_loopback or address.is_link_local or address.is_multicast or address.is_unspecified:
         raise PolicyError("PROTECTED_TARGET", "Loopback, link-local, multicast and unspecified addresses can never be blocked.")
+    if address.version == 4 and any(address in net for net in _IPV4_SPECIAL):
+        raise PolicyError("PROTECTED_TARGET", "Loopback, link-local, multicast, reserved and unspecified addresses can never be blocked.")
     for cidr in protected:
         try:
             network = ip_network(cidr.strip(), strict=False)

@@ -50,4 +50,28 @@ t('failure result calls back failed', () => {
   assert.equal(out.result.error, 'live mode disabled in n8n');
 });
 t('failure result silent for bad token', () => assert.deepEqual(run('Failure result', { error: 'x' }, {}, { 'Approved response webhook': req({}, 'bad') }), []));
+t('bare IP in SOAR_PROTECTED_IPS blocked', () => throws({ action_type: 'block_ip', agent_id: '001', target: '198.51.100.99' }, { SOAR_PROTECTED_IPS: '198.51.100.99' }, /protected/));
+t('ipv6 link-local and multicast refused', () => {
+  throws({ action_type: 'block_ip', agent_id: '001', target: 'fe80::1' }, {}, /invalid or protected/);
+  throws({ action_type: 'block_ip', agent_id: '001', target: 'ff02::1' }, {}, /invalid or protected/);
+  throws({ action_type: 'block_ip', agent_id: '001', target: '0:0:0:0:0:0:0:1' }, {}, /invalid or protected/);
+});
+t('valid ipv6 allowed', () => assert.equal(plan({ action_type: 'block_ip', agent_id: '001', target: '2001:db8::7' }).vigilance.srcip, '2001:db8::7'));
+t('document_finding in live mode succeeds without endpoint call', () => {
+  const p = plan({ action_type: 'document_finding', target: 'case-note', execution_mode: 'live' }, { SOAR_LIVE_ENABLED: 'true', SOAR_LIVE_ACTIONS: 'document_finding' });
+  const out = run('Simulated or recorded result', p)[0].json;
+  assert.equal(out.status, 'succeeded');
+});
+t('summarise wazuh result reports delivery and failure', () => {
+  const p = plan({ action_type: 'block_ip', agent_id: '002', target: '203.0.113.7', execution_mode: 'live' }, { SOAR_LIVE_ENABLED: 'true', SOAR_LIVE_ACTIONS: 'block_ip', SOAR_ALLOWED_AGENTS: '002' });
+  const call = run('Build Active Response call', { data: { affected_items: [{ status: 'active', os: { platform: 'ubuntu' } }] } }, {}, { 'Validate and plan': p, 'Wazuh authenticate': { token: 'x' } })[0].json;
+  const okOut = run('Summarise Wazuh result', { data: { total_affected_items: 1, failed_items: [] } }, {}, { 'Validate and plan': p, 'Build Active Response call': call })[0].json;
+  assert.equal(okOut.status, 'succeeded');
+  const failOut = run('Summarise Wazuh result', { data: { total_affected_items: 0, failed_items: [{ id: '002' }] } }, {}, { 'Validate and plan': p, 'Build Active Response call': call })[0].json;
+  assert.equal(failOut.status, 'failed');
+});
+t('failure result redacts bearer tokens', () => {
+  const out = run('Failure result', { error: 'auth failed Bearer supersecrettoken123' }, {}, { 'Approved response webhook': req({ action_type: 'block_ip' }) })[0].json;
+  assert.equal(out.result.error, 'auth failed Bearer [redacted]');
+});
 console.log(`N8N POLICY OK (${n})`);
