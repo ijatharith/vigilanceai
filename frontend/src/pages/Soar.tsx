@@ -5,7 +5,7 @@ import { CaseLink } from "../components/investigation";
 import { AssessmentBadge, Badge, Button, ConfirmDialog, EmptyState, ErrorState, LoadingRows, Mono, Notice, PageHeader, Panel, ReviewBadge, Select, SourceTag, TextInput } from "../components/ui";
 import { api, ApiError, post } from "../lib/api";
 import { useApp } from "../lib/appContext";
-import { formatDateTime, formatRelative, humanize, responseStatusLabel } from "../lib/format";
+import { formatDateTime, formatRelative, humanize, responseStatusLabel, validateUndoReason } from "../lib/format";
 import type { CaseRow, Recommendation, ResponseAction, ResponseRequest, SoarPolicy, WazuhAgentsResponse } from "../lib/types";
 import { useApi } from "../lib/useApi";
 
@@ -78,6 +78,7 @@ export default function Soar() {
     !!UNDO[item.action_type] && !item.undone_by && item.execution_mode === (live ? "live" : "dry_run") &&
     item.status === (item.execution_mode === "live" ? "succeeded" : "dry_run_completed");
 
+  const undoValidation = validateUndoReason(undoReason);
   const formReady =
     /^case-[0-9a-f]{12}$/.test(caseId) && reason.trim().length >= 10 &&
     (!spec.endpoint || !!agentId) && (spec.target === "none" || !!target.trim());
@@ -112,7 +113,7 @@ export default function Soar() {
       notify({
         tone: decision === "reject" ? "info" : accepted ? "ok" : "fail",
         title: decision === "reject" ? "Request rejected" : result.data.status === "dry_run_completed" ? "Approved and dry-run completed" : accepted ? "Approved and sent to n8n" : "Approved, but not dispatched",
-        body: decision === "reject" ? "No action was executed." : accepted ? (result.data.execution_mode === "live" ? "n8n is sending the action to the Wazuh agent. Check execution history for the result." : "Dry run: n8n validates the request and records what it would have done.") : String(result.data.result.error ?? "n8n did not accept the request. You can retry it from execution history."),
+        body: decision === "reject" ? "No action was executed." : accepted ? (result.data.execution_mode === "live" ? "n8n asked Wazuh to queue the command for the agent. Check endpoint active-responses.log or Wazuh alerts to verify execution." : "Dry run: n8n validates the request and records what it would have done.") : String(result.data.result.error ?? "n8n did not accept the request. You can retry it from execution history."),
       });
       requests.reload();
     } catch (error) {
@@ -220,7 +221,7 @@ export default function Soar() {
             ) : <EmptyState title="No requests need a decision" icon={<Icon.Check size={22} />}>Create a request from a reviewed recommendation when action is needed.</EmptyState>}
           </Panel>
 
-          <Panel title="Execution history" description="Every decision and callback is stored in PostgreSQL and the audit log. Delivered means Wazuh handed the command to the agent.">
+          <Panel title="Execution history" description="Every decision and callback is stored in PostgreSQL and the audit log. Accepted by Wazuh only confirms Wazuh accepted the command for delivery — not that endpoint execution succeeded.">
             {!requests.settled ? <LoadingRows rows={4} /> : history.length ? <ul className="m-0 flex list-none flex-col gap-2 p-0">{history.map((item) => (
               <li key={item.request_id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-3 text-[13px]">
                 <Badge tone={statusTone(item)}>{responseStatusLabel(item)}</Badge><ModeBadge item={item} />{describe(item)}<CaseLink caseId={item.case_id} />
@@ -314,9 +315,32 @@ export default function Soar() {
         </div>
       </div>
 
-      <ConfirmDialog open={!!undoTarget} title={`${UNDO[undoTarget?.action_type ?? "document_finding"]?.label ?? "Undo"}?`} confirmLabel="Request undo" busy={busy === `${undoTarget?.request_id}:undo`} onCancel={() => setUndoTarget(null)} onConfirm={() => { if (undoReason.trim().length >= 10) requestUndo(); }}>
-        <p className="m-0 mb-2">This creates an approval request that reverses <Mono>{undoTarget?.request_id}</Mono> on {agentLabel(undoTarget?.agent_id ?? null)}. It runs only after someone approves it.</p>
-        <label className="flex flex-col gap-1 text-xs text-muted">Reason (at least 10 characters)<textarea value={undoReason} onChange={(event) => setUndoReason(event.target.value)} rows={3} maxLength={1000} className="rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg" /></label>
+      <ConfirmDialog
+        open={!!undoTarget}
+        title={`${UNDO[undoTarget?.action_type ?? "document_finding"]?.label ?? "Undo"}?`}
+        confirmLabel="Request undo"
+        busy={busy === `${undoTarget?.request_id}:undo`}
+        confirmDisabled={!undoValidation.valid}
+        onCancel={() => setUndoTarget(null)}
+        onConfirm={() => { if (undoValidation.valid) requestUndo(); }}
+      >
+        <p className="m-0 mb-2">This creates an approval request that reverses <Mono>{undoTarget?.request_id}</Mono> on {agentLabel(undoTarget?.agent_id ?? null)}. Approval sends the reversal to Wazuh; verify endpoint restoration in active-responses.log.</p>
+        <label className="flex flex-col gap-1 text-xs text-muted">
+          Reason (at least 10 characters)
+          <textarea
+            value={undoReason}
+            onChange={(event) => setUndoReason(event.target.value)}
+            rows={3}
+            maxLength={1000}
+            aria-invalid={!undoValidation.valid}
+            className="rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg"
+          />
+        </label>
+        {undoValidation.message && (
+          <p role="alert" className="m-0 mt-1.5 text-xs text-warn">
+            {undoValidation.message}
+          </p>
+        )}
       </ConfirmDialog>
       <ConfirmDialog open={!!deleteTarget} title="Delete this response request?" busy={busy === `${deleteTarget?.request_id}:delete`} onCancel={() => setDeleteTarget(null)} onConfirm={remove}>
         This permanently deletes <Mono>{deleteTarget?.request_id}</Mono> from PostgreSQL. Audit events remain append-only. Requests awaiting an n8n callback cannot be deleted.

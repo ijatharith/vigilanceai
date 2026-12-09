@@ -93,32 +93,40 @@ def block_ip(op: str, data: dict, run: Runner, base_dir: str) -> str:
     return f"{'blocked' if op == 'apply' else 'unblocked'} {ip}"
 
 
+def _must_run(run: Runner, cmd: list[str], context: str) -> None:
+    if run(cmd) != 0:
+        raise RuntimeError(f"{cmd[0]} failed during {context} ({' '.join(cmd)})")
+
+
 def isolate(op: str, data: dict, run: Runner, base_dir: str) -> str:
     if op == "apply":
         allow = [_allow_ip(item) for item in data.get("allow_ips") or []]
         if not allow:
             raise Refused("isolation needs at least one manager address to stay reachable")
         for tool in ("iptables", "ip6tables"):
-            run([tool, "-N", ISOLATE_CHAIN])
-            run([tool, "-F", ISOLATE_CHAIN])
-            run([tool, "-A", ISOLATE_CHAIN, "-i", "lo", "-j", "ACCEPT"])
-            run([tool, "-A", ISOLATE_CHAIN, "-o", "lo", "-j", "ACCEPT"])
+            run([tool, "-N", ISOLATE_CHAIN])  # ignore if chain already exists; _must_run(-F) verifies access
+            _must_run(run, [tool, "-F", ISOLATE_CHAIN], "isolate apply; rules may be partially applied")
+            _must_run(run, [tool, "-A", ISOLATE_CHAIN, "-i", "lo", "-j", "ACCEPT"], "isolate apply")
+            _must_run(run, [tool, "-A", ISOLATE_CHAIN, "-o", "lo", "-j", "ACCEPT"], "isolate apply")
             for address in allow:
                 if _tool(address) == tool:
-                    run([tool, "-A", ISOLATE_CHAIN, "-s", str(address), "-j", "ACCEPT"])
-                    run([tool, "-A", ISOLATE_CHAIN, "-d", str(address), "-j", "ACCEPT"])
-            run([tool, "-A", ISOLATE_CHAIN, "-j", "DROP"])
+                    _must_run(run, [tool, "-A", ISOLATE_CHAIN, "-s", str(address), "-j", "ACCEPT"], "isolate apply")
+                    _must_run(run, [tool, "-A", ISOLATE_CHAIN, "-d", str(address), "-j", "ACCEPT"], "isolate apply")
+            _must_run(run, [tool, "-A", ISOLATE_CHAIN, "-j", "DROP"], "isolate apply")
             for hook in ("INPUT", "OUTPUT"):
                 if run([tool, "-C", hook, "-j", ISOLATE_CHAIN]) != 0:
-                    run([tool, "-I", hook, "1", "-j", ISOLATE_CHAIN])
+                    _must_run(run, [tool, "-I", hook, "1", "-j", ISOLATE_CHAIN], "isolate apply hook")
         return "isolated; allowed " + ", ".join(str(a) for a in allow)
     for tool in ("iptables", "ip6tables"):
+        # Verify built-in INPUT chain works first so genuine iptables errors are never mistaken for missing chain.
+        _must_run(run, [tool, "-S", "INPUT"], "isolate undo verification")
+        if run([tool, "-S", ISOLATE_CHAIN]) != 0:
+            continue
         for hook in ("INPUT", "OUTPUT"):
             while run([tool, "-C", hook, "-j", ISOLATE_CHAIN]) == 0:
-                if run([tool, "-D", hook, "-j", ISOLATE_CHAIN]) != 0:
-                    break
-        run([tool, "-F", ISOLATE_CHAIN])
-        run([tool, "-X", ISOLATE_CHAIN])
+                _must_run(run, [tool, "-D", hook, "-j", ISOLATE_CHAIN], "isolate undo unhook")
+        _must_run(run, [tool, "-F", ISOLATE_CHAIN], "isolate undo flush")
+        _must_run(run, [tool, "-X", ISOLATE_CHAIN], "isolate undo delete chain")
     return "released"
 
 

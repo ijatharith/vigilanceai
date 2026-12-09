@@ -175,3 +175,85 @@ def test_payload_has_script_and_op(monkeypatch):
     assert seen["op"] == "apply"
     assert seen["agent_id"] == "001"
     assert seen["execution_mode"] == "dry_run"
+
+
+def _seed_approved(monkeypatch, *, action_type="block_ip", target="203.0.113.7", agent_id="002", mode="dry_run", req_id="resp-bbbbbbbbbbbb"):
+    called = False
+
+    async def spy_dispatch(row, db):
+        nonlocal called
+        called = True
+        row.status = "dispatched"
+        db.commit()
+
+    monkeypatch.setattr(soar, "_dispatch", spy_dispatch)
+    initialize_database()
+    db = SessionLocal()
+    db.add(ResponseRequest(
+        request_id=req_id,
+        case_id=CASE,
+        action_type=action_type,
+        target=target,
+        agent_id=agent_id,
+        reason="Approved earlier and awaiting dispatch retry.",
+        status="approved",
+        dry_run=(mode == "dry_run"),
+        execution_mode=mode,
+        idempotency_key=f"k-{req_id}",
+    ))
+    db.commit()
+    db.close()
+    return lambda: called
+
+
+def test_retry_dispatch_succeeds_when_policy_still_valid(client, monkeypatch):
+    called = _seed_approved(monkeypatch, mode="dry_run", req_id="resp-111111111111")
+    r = client.post("/api/v1/soar/requests/resp-111111111111/dispatch")
+    assert r.status_code == 200, r.text
+    assert r.json()["data"]["status"] == "dispatched"
+    assert called() is True
+
+
+def test_retry_dispatch_rejects_stale_mode_without_webhook(client, monkeypatch):
+    called = _seed_approved(monkeypatch, mode="dry_run", req_id="resp-222222222222")
+    monkeypatch.setattr(settings, "N8N_DRY_RUN", False)
+    r = client.post("/api/v1/soar/requests/resp-222222222222/dispatch")
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "POLICY_CHANGED"
+    assert called() is False
+
+
+def test_retry_dispatch_rejects_removed_allowlist_agent(client, monkeypatch):
+    monkeypatch.setattr(settings, "N8N_DRY_RUN", False)
+    called = _seed_approved(monkeypatch, mode="live", agent_id="002", req_id="resp-333333333333")
+    monkeypatch.setattr(settings, "SOAR_ALLOWED_AGENTS", [])
+    r = client.post("/api/v1/soar/requests/resp-333333333333/dispatch")
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "POLICY_CHANGED"
+    assert called() is False
+
+
+def test_retry_dispatch_rejects_newly_protected_target(client, monkeypatch):
+    called = _seed_approved(monkeypatch, mode="dry_run", target="203.0.113.7", req_id="resp-444444444444")
+    monkeypatch.setattr(settings, "SOAR_PROTECTED_IPS", ["192.168.0.0/24", "203.0.113.0/24"])
+    r = client.post("/api/v1/soar/requests/resp-444444444444/dispatch")
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "POLICY_CHANGED"
+    assert called() is False
+
+
+def test_retry_dispatch_rejects_already_dispatched(client, monkeypatch):
+    req = create(client, action_type="block_ip", target="203.0.113.7", agent_id="001").json()["data"]
+    client.post(f"/api/v1/soar/requests/{req['request_id']}/decision", json={"decision": "approve"})
+    r = client.post(f"/api/v1/soar/requests/{req['request_id']}/dispatch")
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "RESPONSE_NOT_APPROVED"
+
+
+def test_whitespace_only_or_padded_short_reason_rejected(client):
+    r1 = create(client, action_type="document_finding", target="case-note", reason="          ")
+    assert r1.status_code == 422
+    r2 = create(client, action_type="document_finding", target="case-note", reason="   short   ")
+    assert r2.status_code == 422
+
+

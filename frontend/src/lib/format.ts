@@ -63,15 +63,46 @@ export function downloadJson(filename: string, data: unknown) {
   URL.revokeObjectURL(url);
 }
 
+export const MIN_SOAR_REASON_CHARS = 10;
+
+export function validateUndoReason(reason: string): {
+  valid: boolean;
+  trimmedLength: number;
+  remaining: number;
+  message: string | null;
+} {
+  const trimmedLength = reason.trim().length;
+  const remaining = Math.max(0, MIN_SOAR_REASON_CHARS - trimmedLength);
+  if (trimmedLength === 0) {
+    return {
+      valid: false,
+      trimmedLength,
+      remaining,
+      message: "Enter a reason of at least 10 characters before requesting undo.",
+    };
+  }
+  if (trimmedLength < MIN_SOAR_REASON_CHARS) {
+    return {
+      valid: false,
+      trimmedLength,
+      remaining,
+      message: `Enter ${remaining} more character${remaining === 1 ? "" : "s"} (minimum ${MIN_SOAR_REASON_CHARS} non-whitespace characters).`,
+    };
+  }
+  return { valid: true, trimmedLength, remaining: 0, message: null };
+}
+
 /** Plain, truthful wording for a response request's state. */
 export function responseStatusLabel(item: { status: string; action_type: string; result?: Record<string, unknown> }): string {
   switch (item.status) {
     case "pending_approval":
       return "Waiting for approval";
     case "dry_run_completed":
-      return "Simulated";
+      return "Dry run completed";
     case "succeeded":
-      return item.action_type === "document_finding" ? "Recorded" : "Delivered to agent";
+      if (item.action_type === "document_finding") return "Recorded";
+      if (item.result?.endpoint_verified === true) return "Verified on endpoint";
+      return "Accepted by Wazuh — endpoint execution not verified";
     case "failed": {
       const reason = item.result?.error;
       return typeof reason === "string" && reason ? `Failed: ${reason}` : "Failed";

@@ -442,6 +442,7 @@ export function ConfirmDialog({
   children,
   confirmLabel = "Delete",
   busy = false,
+  confirmDisabled = false,
   onCancel,
   onConfirm,
 }: {
@@ -450,6 +451,7 @@ export function ConfirmDialog({
   children: ReactNode;
   confirmLabel?: string;
   busy?: boolean;
+  confirmDisabled?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -478,7 +480,7 @@ export function ConfirmDialog({
         <div className="mt-2 text-[13px] leading-relaxed text-muted">{children}</div>
         <div className="mt-5 flex justify-end gap-2">
           <Button disabled={busy} onClick={onCancel}>Cancel</Button>
-          <Button variant="danger" loading={busy} disabled={busy} onClick={onConfirm} icon={<Icon.Trash size={15} />}>{confirmLabel}</Button>
+          <Button variant="danger" loading={busy} disabled={busy || confirmDisabled} onClick={onConfirm} icon={<Icon.Trash size={15} />}>{confirmLabel}</Button>
         </div>
       </div>
     </div>

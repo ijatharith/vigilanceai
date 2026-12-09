@@ -101,8 +101,10 @@ frontend/                React analyst dashboard
 agents/vigil-agents/     Multi-agent investigation service and worker
 infra/n8n/               Imported response workflow
 infra/postgres/          Database initialization
-infra/wazuh/             Wazuh TLS and service configuration
-compose.yaml             Complete local deployment
+infra/wazuh/             Wazuh TLS, Active Response and testbed configuration
+compose.yaml             Complete local all-in-one deployment
+compose.remote.yaml      Active remote-lab deployment (used by VM101 and infra/soar-deploy.sh)
+docker-compose.yml       Legacy single-host Compose file (kept for reference only; do not use for VM101)
 context.md/              Historical project notes; code and this README are authoritative
 ```
 

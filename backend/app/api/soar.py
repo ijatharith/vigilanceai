@@ -52,6 +52,8 @@ class CreateResponseRequest(BaseModel):
         if self.agent_id is not None:
             self.agent_id = self.agent_id.strip() or None
         self.reason = self.reason.strip()
+        if len(self.reason) < 10:
+            raise ValueError("reason must contain at least 10 non-whitespace characters")
         return self
 
 
@@ -83,12 +85,36 @@ def _check_target(action_type: str, target: str | None, agent_id: str | None, li
     return agent, agent
 
 
-def _undo_child(db: Session, request_id: str) -> ResponseRequest | None:
-    return (
-        db.query(ResponseRequest)
-        .filter(ResponseRequest.parent_request_id == request_id, ResponseRequest.status != "rejected")
-        .first()
+def _undo_child(db: Session, request_id: str, *, exclude_request_id: str | None = None) -> ResponseRequest | None:
+    query = db.query(ResponseRequest).filter(
+        ResponseRequest.parent_request_id == request_id,
+        ResponseRequest.status != "rejected",
     )
+    if exclude_request_id:
+        query = query.filter(ResponseRequest.request_id != exclude_request_id)
+    return query.first()
+
+
+def _validate_for_dispatch(row: ResponseRequest, db: Session) -> None:
+    """Revalidate mode, target allowlists, and undo eligibility before dispatch."""
+    mode = row.execution_mode or "dry_run"
+    if mode != _mode():
+        raise PolicyError("MODE_CHANGED", "The live/dry-run mode changed since this request was created. Create a new request.")
+    live = mode == "live"
+    _check_target(row.action_type, row.target, row.agent_id, live)
+    if row.action_type in UNDO_OF:
+        if not row.parent_request_id:
+            raise PolicyError("PARENT_REQUIRED", "An undo must reference the request it reverses.")
+        parent = db.query(ResponseRequest).filter(ResponseRequest.request_id == row.parent_request_id).first()
+        expected_status = "succeeded" if live else "dry_run_completed"
+        if (
+            parent is None
+            or UNDO_OF[row.action_type] != parent.action_type
+            or parent.status != expected_status
+            or (parent.execution_mode or "dry_run") != mode
+            or _undo_child(db, parent.request_id, exclude_request_id=row.request_id) is not None
+        ):
+            raise PolicyError("UNDO_NOT_ALLOWED", "The parent request is no longer eligible to be undone under the current mode.")
 
 
 def _serialize(row: ResponseRequest, db: Session | None = None) -> dict[str, Any]:
@@ -254,9 +280,7 @@ async def decide_request(
         return api_error("RESPONSE_ALREADY_DECIDED", "This response request already has a decision.", 409)
     if body.decision == "approve":
         try:
-            if (row.execution_mode or "dry_run") != _mode():
-                raise PolicyError("MODE_CHANGED", "The live/dry-run mode changed since this request was created. Create a new request.")
-            _check_target(row.action_type, row.target, row.agent_id, row.execution_mode == "live")
+            _validate_for_dispatch(row, db)
         except PolicyError as exc:
             record_audit(db, "response.decision", resource=row.request_id, result="failure", context={"policy": exc.code})
             return api_error("POLICY_CHANGED", f"The request no longer passes policy: {exc.message}", 409)
@@ -278,6 +302,11 @@ async def retry_dispatch(request_id: str = Path(..., pattern=REQUEST_ID), db: Se
         return api_error("RESPONSE_NOT_FOUND", "Response request not found.", 404)
     if row.status != "approved":
         return api_error("RESPONSE_NOT_APPROVED", "Only an approved, undispatched request can be retried.", 409)
+    try:
+        _validate_for_dispatch(row, db)
+    except PolicyError as exc:
+        record_audit(db, "response.dispatch", resource=row.request_id, result="failure", context={"policy": exc.code})
+        return api_error("POLICY_CHANGED", f"The request no longer passes policy: {exc.message}", 409)
     await _dispatch(row, db)
     return {"success": True, "data": _serialize(row, db)}
 

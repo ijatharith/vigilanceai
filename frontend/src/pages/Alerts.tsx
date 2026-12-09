@@ -27,6 +27,7 @@ import {
   rowButtonClass,
   tdClass,
 } from "../components/ui";
+import { ALERT_CATEGORIES, presentAlert, type AlertCategory } from "../lib/alertsPresentation";
 import { api, ApiError, post, qs } from "../lib/api";
 import { useApp } from "../lib/appContext";
 import { formatDateTime } from "../lib/format";
@@ -77,6 +78,7 @@ function StoredAlertDrawer({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const a = detail.data;
+  const info = a ? presentAlert(a) : null;
   const existing = alertId ? cases.get(alertId) : undefined;
 
   const remove = async () => {
@@ -101,7 +103,7 @@ function StoredAlertDrawer({
     <Drawer
       open={!!alertId}
       onClose={onClose}
-      title={a?.rule_description ?? "Alert"}
+      title={info?.title ?? "Alert"}
       subtitle={<Mono>{alertId}</Mono>}
       footer={
         <>
@@ -119,12 +121,13 @@ function StoredAlertDrawer({
     >
       {detail.error ? (
         <ErrorState error={detail.error} onRetry={detail.reload} />
-      ) : !a ? (
+      ) : !a || !info ? (
         <LoadingRows rows={6} />
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2">
             <SeverityBadge level={a.level} />
+            <Badge tone="info">{info.categoryLabel}</Badge>
             <SourceTag kind="live">Stored · PostgreSQL</SourceTag>
             {existing && (
               <span className="flex items-center gap-1.5 text-xs text-muted">
@@ -132,34 +135,50 @@ function StoredAlertDrawer({
               </span>
             )}
           </div>
+          <p className="m-0 rounded-lg border border-line bg-bg/40 p-3 text-[13px] leading-relaxed text-fg">
+            {info.summary}
+          </p>
           <div className="flex flex-col gap-2">
-            <SectionLabel>Rule metadata</SectionLabel>
+            <SectionLabel>Event summary</SectionLabel>
             <KeyValue
               items={[
                 ["Timestamp", <Mono>{formatDateTime(a.timestamp)}</Mono>],
-                ["Rule ID", <Mono>{a.rule_id}</Mono>],
-                ["Level", a.level],
-                ["Groups", a.rule_groups.length ? <span className="flex flex-wrap gap-1">{a.rule_groups.map((g) => <Badge key={g}>{g}</Badge>)}</span> : "—"],
-                ["Endpoint", a.agent_name ? <span>{a.agent_name} <Mono className="text-muted">({a.agent_id})</Mono></span> : "—"],
-                ["Source IP", a.source_ip ? <Mono>{a.source_ip}</Mono> : "—"],
+                ["Endpoint", a.agent_name ? <span>{a.agent_name} <Mono className="text-muted">({a.agent_id ?? "Not available"})</Mono></span> : info.endpoint],
+                ["Source IP", info.sourceIp !== "Not available" ? <Mono>{info.sourceIp}</Mono> : <span className="text-subtle">Not available</span>],
+                ["Username", info.username !== "Not available" ? <Mono>{info.username}</Mono> : <span className="text-subtle">Not available</span>],
               ]}
             />
           </div>
-          {a.mitre && (a.mitre.id?.length ?? 0) > 0 && (
-            <div className="flex flex-col gap-2">
-              <SectionLabel>MITRE ATT&CK (from the Wazuh rule)</SectionLabel>
+          <details className="rounded-lg border border-line bg-bg/30 p-3">
+            <summary className="cursor-pointer select-none text-xs font-semibold uppercase tracking-widest text-subtle">
+              Technical Details (original Wazuh fields &amp; raw JSON)
+            </summary>
+            <div className="mt-3 flex flex-col gap-3">
               <KeyValue
                 items={[
-                  ["Technique", (a.mitre.id ?? []).map((id, i) => `${id} ${a.mitre?.technique?.[i] ?? ""}`).join(", ")],
-                  ["Tactic", (a.mitre.tactic ?? []).join(", ")],
+                  ["Rule ID", <Mono>{info.ruleId}</Mono>],
+                  ["Level", a.level ?? "Not available"],
+                  ["Original description", info.originalDescription],
+                  ["Groups", info.groups.length ? <span className="flex flex-wrap gap-1">{info.groups.map((g) => <Badge key={g}>{g}</Badge>)}</span> : <span className="text-subtle">Not available</span>],
                 ]}
               />
+              {a.mitre && (a.mitre.id?.length ?? 0) > 0 && (
+                <div className="flex flex-col gap-2">
+                  <SectionLabel>MITRE ATT&amp;CK (from the Wazuh rule)</SectionLabel>
+                  <KeyValue
+                    items={[
+                      ["Technique", (a.mitre.id ?? []).map((id, i) => `${id} ${a.mitre?.technique?.[i] ?? ""}`).join(", ")],
+                      ["Tactic", (a.mitre.tactic ?? []).join(", ") || "Not available"],
+                    ]}
+                  />
+                </div>
+              )}
+              <div className="flex flex-col gap-2">
+                <SectionLabel>Raw event (untrusted, shown as text)</SectionLabel>
+                <JsonBlock value={a.full_event} />
+              </div>
             </div>
-          )}
-          <div className="flex flex-col gap-2">
-            <SectionLabel>Raw event (untrusted, shown as text)</SectionLabel>
-            <JsonBlock value={a.full_event} />
-          </div>
+          </details>
           <div className="flex flex-col gap-2">
             <SectionLabel>Related alerts (same rule)</SectionLabel>
             {a.related.length ? (
@@ -193,11 +212,12 @@ function StoredAlertDrawer({
 
 function LiveAlertDrawer({ alert, onClose }: { alert: LiveAlert | null; onClose: () => void }) {
   const { busy, run } = useInvestigate();
+  const info = alert ? presentAlert(alert) : null;
   return (
     <Drawer
       open={!!alert}
       onClose={onClose}
-      title={alert?.rule?.description ?? "Live alert"}
+      title={info?.title ?? "Live alert"}
       subtitle={<Mono>{alert?.id}</Mono>}
       footer={
         <Button variant="primary" icon={<Icon.Bot size={16} />} loading={busy} onClick={() => alert && run("/ai/investigations", { alert, origin: "live_alert" })}>
@@ -205,23 +225,42 @@ function LiveAlertDrawer({ alert, onClose }: { alert: LiveAlert | null; onClose:
         </Button>
       }
     >
-      {alert && (
+      {alert && info && (
         <>
           <div className="flex flex-wrap gap-2">
             <SeverityBadge level={alert.rule?.level} />
+            <Badge tone="info">{info.categoryLabel}</Badge>
             <SourceTag kind="live">Live · Wazuh Indexer</SourceTag>
           </div>
+          <p className="m-0 rounded-lg border border-line bg-bg/40 p-3 text-[13px] leading-relaxed text-fg">
+            {info.summary}
+          </p>
           <KeyValue
             items={[
               ["Timestamp", <Mono>{formatDateTime(alert.timestamp)}</Mono>],
-              ["Rule ID", <Mono>{alert.rule?.id}</Mono>],
-              ["Endpoint", alert.agent?.name],
-              ["Source IP", alert.data?.srcip ? <Mono>{alert.data.srcip}</Mono> : "—"],
-              ["Index", <Mono>{alert.index}</Mono>],
+              ["Endpoint", info.endpoint],
+              ["Source IP", info.sourceIp !== "Not available" ? <Mono>{info.sourceIp}</Mono> : <span className="text-subtle">Not available</span>],
+              ["Username", info.username !== "Not available" ? <Mono>{info.username}</Mono> : <span className="text-subtle">Not available</span>],
             ]}
           />
-          <SectionLabel>Raw event (untrusted, shown as text)</SectionLabel>
-          <JsonBlock value={alert} />
+          <details className="rounded-lg border border-line bg-bg/30 p-3">
+            <summary className="cursor-pointer select-none text-xs font-semibold uppercase tracking-widest text-subtle">
+              Technical Details (original Wazuh fields &amp; raw JSON)
+            </summary>
+            <div className="mt-3 flex flex-col gap-3">
+              <KeyValue
+                items={[
+                  ["Rule ID", <Mono>{info.ruleId}</Mono>],
+                  ["Level", alert.rule?.level ?? "Not available"],
+                  ["Original description", info.originalDescription],
+                  ["Groups", info.groups.length ? <span className="flex flex-wrap gap-1">{info.groups.map((g) => <Badge key={g}>{g}</Badge>)}</span> : <span className="text-subtle">Not available</span>],
+                  ["Index", alert.index ? <Mono>{alert.index}</Mono> : "Not available"],
+                ]}
+              />
+              <SectionLabel>Raw event (untrusted, shown as text)</SectionLabel>
+              <JsonBlock value={alert} />
+            </div>
+          </details>
         </>
       )}
     </Drawer>
@@ -233,6 +272,7 @@ export default function Alerts() {
   const { notify, reloadStats } = useApp();
   const validSev = (v: string | null): Sev => (v === "critical" || v === "high" || v === "medium" || v === "low" ? v : "");
   const [source, setSource] = useState<Source>("stored");
+  const [category, setCategory] = useState<AlertCategory>("all");
   const [q, setQ] = useState(params.get("q") ?? "");
   const [severity, setSeverity] = useState<Sev>(validSev(params.get("severity")));
   const [agentId, setAgentId] = useState(params.get("agent_id") ?? "");
@@ -302,7 +342,37 @@ export default function Alerts() {
   };
 
   const total = Number(stored.meta.total ?? 0);
-  const filtersActive = !!(debouncedQ || severity || agentId || ruleId);
+  const filtersActive = !!(debouncedQ || severity || agentId || ruleId || category !== "all");
+
+  const storedPresented = useMemo(
+    () => (stored.data ?? []).map((a) => ({ alert: a, info: presentAlert(a) })),
+    [stored.data],
+  );
+  const storedFiltered = useMemo(
+    () => (category === "all" ? storedPresented : storedPresented.filter((x) => x.info.category === category)),
+    [storedPresented, category],
+  );
+  const storedCounts = useMemo(() => {
+    const c = { all: storedPresented.length, authentication: 0, file_activity: 0, other: 0 };
+    for (const item of storedPresented) c[item.info.category] += 1;
+    return c;
+  }, [storedPresented]);
+
+  const livePresented = useMemo(
+    () => (live.data ?? []).map((a) => ({ alert: a, info: presentAlert(a) })),
+    [live.data],
+  );
+  const liveFiltered = useMemo(
+    () => (category === "all" ? livePresented : livePresented.filter((x) => x.info.category === category)),
+    [livePresented, category],
+  );
+  const liveCounts = useMemo(() => {
+    const c = { all: livePresented.length, authentication: 0, file_activity: 0, other: 0 };
+    for (const item of livePresented) c[item.info.category] += 1;
+    return c;
+  }, [livePresented]);
+
+  const activeCounts = source === "stored" ? storedCounts : liveCounts;
 
   const deleteAll = async () => {
     setDeletingAll(true);
@@ -353,6 +423,24 @@ export default function Alerts() {
             { value: "live", label: "Live (Wazuh Indexer, 24 h)" },
           ]}
         />
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Alert category filter">
+          {ALERT_CATEGORIES.map((c) => {
+            const active = category === c.value;
+            return (
+              <button
+                key={c.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setCategory(c.value)}
+                className={`min-h-8 cursor-pointer rounded-md border px-2.5 text-xs transition-colors duration-150 ${
+                  active ? "border-accent/50 bg-accent/15 font-semibold text-fg" : "border-line bg-surface text-muted hover:text-fg"
+                }`}
+              >
+                {c.label} ({activeCounts[c.value]})
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {source === "stored" ? (
@@ -383,6 +471,7 @@ export default function Alerts() {
                 variant="ghost"
                 disabled={!filtersActive && !q}
                 onClick={() => {
+                  setCategory("all");
                   setQ("");
                   setSeverity("");
                   setAgentId("");
@@ -395,21 +484,37 @@ export default function Alerts() {
             </div>
           </div>
 
+          {category !== "all" && storedPresented.length > 0 && (
+            <p className="m-0 text-xs text-muted">
+              Category filter narrows the {storedPresented.length} alert{storedPresented.length === 1 ? "" : "s"} loaded on this page. Search and severity filter the full stored dataset ({total} matching).
+            </p>
+          )}
+
           {stored.error ? (
             <ErrorState error={stored.error} onRetry={stored.reload} />
           ) : !stored.settled ? (
             <LoadingRows rows={8} />
-          ) : stored.data?.length ? (
+          ) : storedFiltered.length ? (
             <>
-              <Table head={["Timestamp", "Severity", "Rule ID", "Description", "Endpoint", "Source IP", "AI investigation"]} minWidth="min-w-240">
-                {stored.data.map((a) => {
+              <Table head={["Timestamp", "Severity", "Event", "Endpoint", "Source IP / User", "AI investigation"]} minWidth="min-w-240">
+                {storedFiltered.map(({ alert: a, info }) => {
                   const c = caseByAlert.get(a.alert_id);
+                  const who = info.sourceIp !== "Not available" && info.username !== "Not available"
+                    ? `${info.sourceIp} · ${info.username}`
+                    : info.sourceIp !== "Not available"
+                      ? info.sourceIp
+                      : info.username;
                   return (
                     <tr
                       key={a.alert_id}
                       className={`${rowButtonClass} ${selected === a.alert_id ? "bg-hover/60" : ""}`}
                       onClick={() => openAlert(a.alert_id)}
-                      onKeyDown={(e) => e.key === "Enter" && openAlert(a.alert_id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openAlert(a.alert_id);
+                        }
+                      }}
                       tabIndex={0}
                     >
                       <td className={`${tdClass} whitespace-nowrap`}>
@@ -418,14 +523,19 @@ export default function Alerts() {
                       <td className={tdClass}>
                         <SeverityBadge level={a.level} />
                       </td>
+                      <td className={`${tdClass} max-w-110`}>
+                        <div className="flex flex-col gap-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-fg">{info.title}</span>
+                            <Badge>{info.categoryLabel}</Badge>
+                          </div>
+                          <span className="line-clamp-2 text-xs text-muted">{info.summary}</span>
+                        </div>
+                      </td>
+                      <td className={tdClass}>{info.endpoint}</td>
                       <td className={tdClass}>
-                        <Mono>{a.rule_id}</Mono>
+                        {who !== "Not available" ? <Mono>{who}</Mono> : <span className="text-xs text-subtle">Not available</span>}
                       </td>
-                      <td className={`${tdClass} max-w-100`}>
-                        <span className="line-clamp-2">{a.rule_description}</span>
-                      </td>
-                      <td className={tdClass}>{a.agent_name ?? "—"}</td>
-                      <td className={tdClass}>{a.source_ip ? <Mono>{a.source_ip}</Mono> : <span className="text-subtle">—</span>}</td>
                       <td className={tdClass}>{c ? <RunStatusBadge status={c.status} /> : <span className="text-xs text-subtle">Not investigated</span>}</td>
                     </tr>
                   );
@@ -434,7 +544,10 @@ export default function Alerts() {
               <Pagination offset={offset} limit={PAGE} total={total} onChange={setOffset} />
             </>
           ) : filtersActive ? (
-            <EmptyState title="No alerts match these filters" />
+            <EmptyState
+              title="No alerts match these filters"
+              action={category !== "all" && storedPresented.length > 0 ? <Button size="sm" onClick={() => setCategory("all")}>Show all categories</Button> : undefined}
+            />
           ) : (
             <EmptyState title="No stored alerts" action={<Button onClick={sync} loading={syncing} icon={<Icon.Sync size={15} />}>Sync from Wazuh</Button>}>
               Pull the latest alerts from the Wazuh Indexer into PostgreSQL to search and investigate them.
@@ -442,30 +555,57 @@ export default function Alerts() {
           )}
         </Panel>
       ) : (
-        <Panel description="Read straight from the Wazuh Indexer on each load (last 24 hours, newest 100). Investigating a live alert also reuses its case if it was submitted before.">
+        <Panel description="Read straight from the Wazuh Indexer on each load (last 24 hours, newest 100). Category filter applies to these loaded events. Investigating a live alert reuses its case if it was submitted before.">
           {live.error ? (
             <ErrorState error={live.error} onRetry={live.reload} />
           ) : !live.settled ? (
             <LoadingRows rows={8} />
-          ) : live.data?.length ? (
-            <Table head={["Timestamp", "Severity", "Rule ID", "Description", "Endpoint", "Source IP"]} minWidth="min-w-220">
-              {live.data.map((a) => (
-                <tr key={a.id} className={rowButtonClass} onClick={() => setLiveSel(a)} onKeyDown={(e) => e.key === "Enter" && setLiveSel(a)} tabIndex={0}>
-                  <td className={`${tdClass} whitespace-nowrap`}>
-                    <Mono className="text-muted">{formatDateTime(a.timestamp)}</Mono>
-                  </td>
-                  <td className={tdClass}>
-                    <SeverityBadge level={a.rule?.level} />
-                  </td>
-                  <td className={tdClass}>
-                    <Mono>{a.rule?.id}</Mono>
-                  </td>
-                  <td className={tdClass}>{a.rule?.description}</td>
-                  <td className={tdClass}>{a.agent?.name ?? "—"}</td>
-                  <td className={tdClass}>{a.data?.srcip ? <Mono>{a.data.srcip}</Mono> : "—"}</td>
-                </tr>
-              ))}
+          ) : liveFiltered.length ? (
+            <Table head={["Timestamp", "Severity", "Event", "Endpoint", "Source IP / User"]} minWidth="min-w-220">
+              {liveFiltered.map(({ alert: a, info }) => {
+                const who = info.sourceIp !== "Not available" && info.username !== "Not available"
+                  ? `${info.sourceIp} · ${info.username}`
+                  : info.sourceIp !== "Not available"
+                    ? info.sourceIp
+                    : info.username;
+                return (
+                  <tr
+                    key={a.id}
+                    className={rowButtonClass}
+                    onClick={() => setLiveSel(a)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setLiveSel(a);
+                      }
+                    }}
+                    tabIndex={0}
+                  >
+                    <td className={`${tdClass} whitespace-nowrap`}>
+                      <Mono className="text-muted">{formatDateTime(a.timestamp)}</Mono>
+                    </td>
+                    <td className={tdClass}>
+                      <SeverityBadge level={a.rule?.level} />
+                    </td>
+                    <td className={`${tdClass} max-w-110`}>
+                      <div className="flex flex-col gap-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-fg">{info.title}</span>
+                          <Badge>{info.categoryLabel}</Badge>
+                        </div>
+                        <span className="line-clamp-2 text-xs text-muted">{info.summary}</span>
+                      </div>
+                    </td>
+                    <td className={tdClass}>{info.endpoint}</td>
+                    <td className={tdClass}>
+                      {who !== "Not available" ? <Mono>{who}</Mono> : <span className="text-xs text-subtle">Not available</span>}
+                    </td>
+                  </tr>
+                );
+              })}
             </Table>
+          ) : category !== "all" && livePresented.length > 0 ? (
+            <EmptyState title="No loaded live alerts in this category" action={<Button size="sm" onClick={() => setCategory("all")}>Show all categories</Button>} />
           ) : (
             <EmptyState title="No alerts in the last 24 hours">The Wazuh Indexer returned no alerts for this window.</EmptyState>
           )}

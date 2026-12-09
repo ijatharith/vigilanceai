@@ -32,6 +32,7 @@ import {
 import { api, ApiError, post } from "../lib/api";
 import { useApp } from "../lib/appContext";
 import { downloadJson, formatDateTime, humanize } from "../lib/format";
+import { buildReportSummary } from "../lib/reportPresentation";
 import type { CaseReport, CaseRow, LifecycleStatus, ReviewDecision } from "../lib/types";
 
 const LIFECYCLE_NEXT: Record<LifecycleStatus, LifecycleStatus[]> = {
@@ -191,10 +192,23 @@ export default function IncidentDetail() {
   const valid = /^case-[0-9a-f]{12}$/.test(caseId);
   const { status, report, caseRow, finished, reportMissing, refresh, refreshing } = useInvestigation(valid ? caseId : null);
   const [specTab, setSpecTab] = useState<string>("");
+  const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const r = report.data;
   const s = status.data;
+
+  useEffect(() => {
+    const syncHash = () => {
+      const id = window.location.hash.replace(/^#/, "");
+      if (!id) return;
+      setEvidenceOpen(true);
+      window.setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "center" }), 60);
+    };
+    syncHash();
+    window.addEventListener("hashchange", syncHash);
+    return () => window.removeEventListener("hashchange", syncHash);
+  }, [r?.case_id]);
 
   if (!valid)
     return (
@@ -205,6 +219,7 @@ export default function IncidentDetail() {
 
   const specialists = r?.specialist_results ?? [];
   const activeSpec = specTab || specialists[0]?.agent_id || "";
+  const summaryView = r ? buildReportSummary(r, caseRow) : null;
   const models = Array.from(new Set((s?.agent_runs ?? []).map((a) => `${a.model_provider} · ${a.model_id}`)));
 
   const remove = async () => {
@@ -293,7 +308,7 @@ export default function IncidentDetail() {
             <ErrorState error={new ApiError("REPORT_UNAVAILABLE", "The investigation ended without a report.", 409)} title="Investigation failed" />
           ) : report.error ? (
             <ErrorState error={report.error} onRetry={report.reload} />
-          ) : !r ? (
+          ) : !r || !summaryView ? (
             <Panel title="Report">
               <EmptyState title="Investigation in progress" icon={<span className="block size-5 animate-spin rounded-full border-2 border-info border-t-transparent" />}>
                 The report appears here when the Orchestrator has validated the specialists' results.
@@ -301,52 +316,85 @@ export default function IncidentDetail() {
             </Panel>
           ) : (
             <>
-              <Panel title="Executive summary" aside={<Badge tone="info">AI-generated</Badge>}>
-                <p className="m-0 whitespace-pre-line text-[14px] leading-relaxed">{r.executive_summary}</p>
+              <Panel title="What happened?" aside={<Badge tone="info">AI summary · untrusted text</Badge>}>
+                <p className="m-0 whitespace-pre-line text-[14px] leading-relaxed">{summaryView.whatHappened}</p>
               </Panel>
-              <Evidence report={r} />
+
+              <Panel title="Why does it matter?" aside={<AssessmentBadge value={r.security_assessment} />}>
+                <p className="m-0 text-[13.5px] leading-relaxed text-fg">{summaryView.whyItMatters}</p>
+              </Panel>
+
+              <Panel title="Uncertainty & limitations" aside={<Badge tone="warn">Verify before acting</Badge>}>
+                <BulletList items={summaryView.uncertaintyAndLimitations} empty="No additional limitations reported." marker="!" />
+              </Panel>
+
+              <details
+                open={evidenceOpen}
+                onToggle={(e) => setEvidenceOpen(e.currentTarget.open)}
+                className="rounded-xl border border-line bg-surface p-4"
+              >
+                <summary className="cursor-pointer select-none text-sm font-semibold text-fg">
+                  Technical Details: Evidence &amp; Timeline ({r.timeline.length} timeline events)
+                </summary>
+                <div className="mt-4">
+                  <Evidence report={r} />
+                </div>
+              </details>
+
               {specialists.length > 0 && (
-                <Panel title="Specialist results" description="Each specialist ran its own bounded, read-only tool loop.">
-                  <Tabs value={activeSpec} onChange={setSpecTab} tabs={specialists.map((sp) => ({ value: sp.agent_id, label: humanize(sp.agent_id) }))} />
-                  {specialists.filter((sp) => sp.agent_id === activeSpec).map((sp) => (
-                    <SpecialistResult key={sp.run_id} result={sp} />
-                  ))}
-                </Panel>
+                <details className="rounded-xl border border-line bg-surface p-4">
+                  <summary className="cursor-pointer select-none text-sm font-semibold text-fg">
+                    Technical Details: Specialist Results ({specialists.length})
+                  </summary>
+                  <div className="mt-4 flex flex-col gap-4">
+                    <p className="m-0 text-xs text-muted">Each specialist ran its own bounded, read-only tool loop.</p>
+                    <Tabs value={activeSpec} onChange={setSpecTab} tabs={specialists.map((sp) => ({ value: sp.agent_id, label: humanize(sp.agent_id) }))} />
+                    {specialists.filter((sp) => sp.agent_id === activeSpec).map((sp) => (
+                      <SpecialistResult key={sp.run_id} result={sp} />
+                    ))}
+                  </div>
+                </details>
               )}
             </>
           )}
         </div>
 
-        {/* Right: AI analysis */}
+        {/* Right: Evidence found & Recommended next steps */}
         <div className="flex min-w-0 flex-col gap-5">
-          <Panel title={<span className="flex items-center gap-2"><Icon.Sparkle size={15} className="text-accent" /> AI analysis</span>} aside={<Badge tone="info">Not verified fact</Badge>}>
-            {!r ? (
+          <Panel title={<span className="flex items-center gap-2"><Icon.Sparkle size={15} className="text-accent" /> Evidence &amp; next steps</span>} aside={<Badge tone="info">Not verified fact</Badge>}>
+            {!r || !summaryView ? (
               <LoadingRows rows={4} />
             ) : (
               <div className="flex flex-col gap-5">
-                <div className="flex flex-col gap-2">
-                  <SectionLabel>Supported findings</SectionLabel>
-                  <FindingsList facts={r.supported_findings} />
+                <div
+                  className="flex flex-col gap-2"
+                  onClick={(e) => {
+                    const anchor = (e.target as HTMLElement).closest("a[href^='#']");
+                    const id = anchor?.getAttribute("href")?.slice(1);
+                    if (id) {
+                      setEvidenceOpen(true);
+                      window.setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "center" }), 60);
+                    }
+                  }}
+                >
+                  <SectionLabel>Evidence found (observed facts)</SectionLabel>
+                  <FindingsList facts={summaryView.evidenceFound.facts} />
                 </div>
                 <div className="flex flex-col gap-2">
-                  <SectionLabel>Hypotheses</SectionLabel>
-                  <BulletList items={specialists.flatMap((sp) => sp.hypotheses.map((h) => `${h.statement} (${h.status})`))} empty="No hypotheses." />
-                </div>
-                <div className="flex flex-col gap-2">
-                  <SectionLabel>Missing information</SectionLabel>
-                  <BulletList items={r.unresolved_questions} empty="No open questions reported." marker="?" />
+                  <SectionLabel>Hypotheses (unverified interpretations)</SectionLabel>
+                  <BulletList items={summaryView.evidenceFound.hypotheses.map((h) => `[${humanize(h.agentId)}] ${h.statement} (${humanize(h.status)})`)} empty="No hypotheses reported." />
                 </div>
                 <div className="flex flex-col gap-2 rounded-lg border border-line bg-bg/40 p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <SectionLabel>Recommended next steps</SectionLabel>
-                    <Badge tone="warn">Recommended · not executed</Badge>
+                    <Badge tone="warn">Proposed · not approved or executed</Badge>
                   </div>
-                  <BulletList items={r.next_steps} empty="No next steps proposed." marker="→" />
+                  <BulletList items={summaryView.recommendedNextSteps} empty="No next steps proposed." marker="→" />
                   <Link to={`/soar?case_id=${encodeURIComponent(caseId)}`} className="pt-1 text-[13px] font-medium text-accent no-underline hover:underline">
                     Create SOAR approval request →
                   </Link>
                 </div>
-                <p className="m-0 text-[11.5px] text-subtle">Confidence is expressed qualitatively by the agents. Findings require analyst validation before any action.</p>
+                <p className="m-0 text-[11.5px] text-subtle">Reference checks do not guarantee free-text accuracy. Review cited evidence and raw logs before any response decision.</p>
               </div>
             )}
           </Panel>

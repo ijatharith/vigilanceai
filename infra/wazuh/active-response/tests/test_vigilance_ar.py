@@ -124,3 +124,80 @@ def test_malformed_stdin_logs_error(tmp_path):
 def test_unknown_name_refused(tmp_path):
     code, entry = run(tmp_path, "vigilance-other", Runner(), op="apply", request_id="resp-0123456789ab")
     assert entry["result"] == "refused"
+
+
+def test_isolate_apply_fails_when_iptables_command_fails(tmp_path):
+    class FailingApplyRunner(Runner):
+        def __call__(self, cmd):
+            self.calls.append(cmd)
+            if "-A" in cmd and "DROP" in cmd:
+                return 1
+            return 0 if "-C" not in cmd else 1
+
+    code, entry = run(
+        tmp_path,
+        "vigilance-isolate",
+        FailingApplyRunner(),
+        op="apply",
+        request_id="resp-0123456789ab",
+        allow_ips=["192.168.0.12"],
+    )
+    assert code == 1
+    assert entry["result"] == "error"
+    assert "RuntimeError" in entry["detail"]
+
+
+def test_isolate_apply_succeeds_when_chain_already_exists(tmp_path):
+    class ExistingChainRunner(Runner):
+        def __call__(self, cmd):
+            self.calls.append(cmd)
+            if "-N" in cmd:
+                return 1  # iptables exits non-zero when chain already exists
+            if "-C" in cmd:
+                return 1
+            return 0
+
+    code, entry = run(
+        tmp_path,
+        "vigilance-isolate",
+        ExistingChainRunner(),
+        op="apply",
+        request_id="resp-0123456789ab",
+        allow_ips=["192.168.0.12"],
+    )
+    assert code == 0 and entry["result"] == "ok"
+
+
+def test_isolate_undo_is_idempotent_when_chain_absent(tmp_path):
+    class MissingChainRunner(Runner):
+        def __call__(self, cmd):
+            self.calls.append(cmd)
+            if "-S" in cmd and ar.ISOLATE_CHAIN in cmd:
+                return 1  # chain already absent
+            return 0
+
+    r = MissingChainRunner()
+    code, entry = run(tmp_path, "vigilance-isolate", r, op="undo", request_id="resp-0123456789ab")
+    assert code == 0 and entry["result"] == "ok"
+    assert not any("-F" in c or "-X" in c for c in r.calls)
+
+
+def test_isolate_undo_propagates_iptables_failure(tmp_path):
+    class FailingUndoRunner(Runner):
+        def __call__(self, cmd):
+            self.calls.append(cmd)
+            if "-X" in cmd:
+                return 1
+            return 0 if "-C" not in cmd else 1
+
+    code, entry = run(
+        tmp_path,
+        "vigilance-isolate",
+        FailingUndoRunner(),
+        op="undo",
+        request_id="resp-0123456789ab",
+    )
+    assert code == 1
+    assert entry["result"] == "error"
+    assert "RuntimeError" in entry["detail"]
+
