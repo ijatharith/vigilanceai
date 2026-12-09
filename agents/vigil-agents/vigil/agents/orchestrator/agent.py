@@ -4,6 +4,7 @@ from datetime import datetime
 
 from vigil.agents.base import BaseAgent
 from vigil.agents.orchestrator.config import CONFIG
+from vigil.agents.orchestrator.digest import build_offline_summary
 from vigil.agents.orchestrator.prompts import build_prompt
 from vigil.agents.orchestrator.skills import load_skills
 from vigil.agents.orchestrator.tools import build_tools
@@ -59,18 +60,13 @@ class OrchestratorAgent(BaseAgent):
             key=lambda item: item["observed_at"] or "",
         )
         names = ", ".join(r.agent_id.title() for r in result.specialist_results) or "no specialist"
-        if result.security_assessment == SecurityAssessment.SUSPICIOUS:
-            meaning = "The evidence contains activity that needs analyst attention, but it does not by itself prove compromise."
-        elif result.security_assessment == SecurityAssessment.INCONCLUSIVE:
-            meaning = "The available evidence does not support a reliable conclusion yet."
-        else:
-            meaning = "The available evidence was reviewed, but no final security decision should be made without analyst validation."
         coverage = f"{len(result.observed_facts)} supported finding(s), {len(result.evidence_refs)} evidence reference(s), and {len(result.evidence_gaps)} open question(s) were recorded."
         prohibited = any(item.startswith("unsupported prohibited claim:") for item in result.limitations)
         if result.narrative and not prohibited:
             summary = f"{result.narrative}\n\nBounded read-only investigation ({names}): {coverage}"
         else:
-            summary = f"{meaning} VIGIL used {names} in a bounded, read-only investigation. {coverage}"
+            records = list({ref.evidence_id: evidence[ref.evidence_id] for ref in result.evidence_refs if ref.evidence_id in evidence}.values())
+            summary = build_offline_summary(result, records, model_used=context.model_provider != "offline")
         report = CaseReport(
             case_id=result.case_id, status=result.run_status,
             security_assessment=result.security_assessment,

@@ -145,3 +145,14 @@ async def test_offline_deterministic_mode_unaffected_when_cloud_disabled(tmp_pat
     assert result.run_status == AgentStatus.COMPLETED
     assert result.model_provider == "offline"
     assert result.model_id == "deterministic-readonly-v1"
+
+
+def test_allow_real_is_an_explicit_opt_in_for_real_telemetry():
+    real_alert = AlertEnvelope.from_payload({"rule": {"id": "5710"}, "agent": {"id": "002"}, "data": {"srcip": "203.0.113.7"}}, source="wazuh")
+    # Explicit opt-in lets real Wazuh alerts reach the assigned provider.
+    enforce_cloud_egress("allow_real", alert=real_alert, fixture_dir=FIXTURES_DIR, connector_mode="wazuh")
+    enforce_cloud_egress(" ALLOW_REAL ", alert=real_alert, connector_mode="wazuh")
+    # Default and near-miss values stay fail-closed.
+    for mode in ("disabled", "", "allow-real", "allow_real_x", "synthetic_only"):
+        with pytest.raises(CloudEgressBlockedError):
+            enforce_cloud_egress(mode, alert=real_alert, fixture_dir=FIXTURES_DIR, connector_mode="wazuh")
