@@ -123,15 +123,18 @@ def list_stored_alerts(
 ):
     """Alerts already synced into PostgreSQL, newest first."""
     query = db.query(Alert)
-    if q:
-        like = f"%{q}%"
+    q_clean = q.strip() if q else ""
+    if q_clean:
+        like = f"%{q_clean}%"
         query = query.filter(or_(
             Alert.rule_description.ilike(like),
             Alert.rule_id.ilike(like),
             Alert.agent_name.ilike(like),
             Alert.alert_id.ilike(like),
         ))
-    if severity:
+    if severity == "low":
+        query = query.filter(or_(Alert.severity < 7, Alert.severity.is_(None)))
+    elif severity:
         low, high = SEVERITY_RANGES[severity]
         query = query.filter(Alert.severity >= low, Alert.severity <= high)
     if agent_id:

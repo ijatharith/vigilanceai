@@ -318,7 +318,7 @@ def update_lifecycle(
         return _error(AgentsServiceError("INVALID_CASE_TRANSITION", f"A case cannot move from {current} to {body.status}.", 409))
     if body.status == "resolved" and (not body.disposition or not (body.resolution_summary or "").strip()):
         return _error(AgentsServiceError("RESOLUTION_REQUIRED", "Choose a disposition and provide a resolution summary.", 422))
-    if body.status == "closed" and current != "resolved":
+    if body.status == "closed" and current not in {"resolved", "closed"}:
         return _error(AgentsServiceError("RESOLVE_BEFORE_CLOSE", "Resolve the case before closing it.", 409))
 
     now = datetime.now(timezone.utc)
@@ -332,7 +332,7 @@ def update_lifecycle(
     if body.status == "resolved":
         row.resolved_at = now
         row.closed_at = None
-    elif body.status == "closed":
+    elif body.status == "closed" and current != "closed":
         row.closed_at = now
     elif body.status == "investigating" and current in {"resolved", "closed"}:
         row.resolved_at = None
