@@ -164,3 +164,68 @@ async def test_privacy_gate_blocks_both_nvidia_and_deepseek_when_disabled(tmp_pa
         assert res.run_status == AgentStatus.FAILED
         assert res.model_provider == expected_provider
         assert any("privacy policy" in gap.lower() for gap in res.evidence_gaps)
+
+
+@pytest.mark.asyncio
+async def test_credential_config_catalog_and_assignment_work_when_egress_disabled(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("VIGIL_WAZUH_INDEXER_URL", "https://127.0.0.1:9200")
+    monkeypatch.setenv("VIGIL_WAZUH_INDEXER_USERNAME", "readall")
+    monkeypatch.setenv("VIGIL_WAZUH_INDEXER_PASSWORD", "test-indexer-pass")
+    settings = _settings(tmp_path, connector_mode="wazuh", cloud_egress_mode="disabled")
+    store = VigilStore(settings.database_url)
+    registry = build_registry(settings=settings, store=store, load_external_plugins=False)
+    manager = registry.dependencies.model_manager
+
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "nvidia/nemotron-3-ultra-550b-a55b"}]})
+        return httpx.Response(200, text="data: [DONE]\n\n", headers={"content-type": "text/event-stream"})
+
+    transport = httpx.MockTransport(handler)
+    models, stale = await manager.configure_provider("nvidia", "nvapi-valid-test-key", transport=transport)
+    assert stale is False
+    assert [m.model_id for m in models] == ["nvidia/nemotron-3-ultra-550b-a55b"]
+    assert manager.credentials.get("nvidia") == "nvapi-valid-test-key"
+
+    listed, listed_stale = await manager.models("nvidia", refresh=True, transport=transport)
+    assert listed_stale is False
+    assert len(listed) == 1
+
+    manager.assign("orchestrator", "nvidia", "nvidia/nemotron-3-ultra-550b-a55b")
+    assert manager.assignment("orchestrator") == ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b")
+
+    # Privacy gate still blocks inference/probe when egress is disabled.
+    with pytest.raises(CloudEgressBlockedError):
+        await manager.probe_tool_capability("orchestrator", transport=transport)
+    with pytest.raises(CloudEgressBlockedError):
+        manager.adapter_for("orchestrator")
+    assert all(path.endswith("/models") for path in calls)
+
+
+def test_credential_storage_oserror_returns_503(tmp_path: Path, monkeypatch):
+    settings = _settings(tmp_path, connector_mode="mock", cloud_egress_mode="disabled")
+    store = VigilStore(settings.database_url)
+    registry = build_registry(settings=settings, store=store, load_external_plugins=False)
+    manager = registry.dependencies.model_manager
+    manager.credentials.set("nvidia", "nvapi-existing-secret")
+
+    async def fake_fetch(*args, **kwargs):
+        return [], False
+
+    monkeypatch.setattr(manager.catalog, "fetch", fake_fetch)
+    monkeypatch.setattr(manager.credentials, "set", lambda *args, **kwargs: (_ for _ in ()).throw(PermissionError("read-only volume")))
+    monkeypatch.setattr(manager.credentials, "remove", lambda *args, **kwargs: (_ for _ in ()).throw(PermissionError("read-only volume")))
+
+    app = create_app(registry)
+    headers = {"Authorization": "Bearer test-token"}
+    with TestClient(app) as client:
+        r_put = client.put("/api/v1/providers/nvidia/credential", headers=headers, json={"api_key": "nvapi-replacement-key"})
+        assert r_put.status_code == 503
+        assert r_put.json()["detail"]["code"] == "credential_storage_error"
+
+        r_del = client.delete("/api/v1/providers/nvidia/credential", headers=headers)
+        assert r_del.status_code == 503
+        assert r_del.json()["detail"]["code"] == "credential_storage_error"

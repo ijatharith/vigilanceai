@@ -85,6 +85,11 @@ async def configure_provider(provider_id: str, body: ProviderCredential, request
         raise HTTPException(422, detail={"code": "invalid_credential", "message": str(exc)}) from exc
     except ModelCatalogError as exc:
         raise HTTPException(409, detail={"code": "credential_rejected", "message": str(exc)}) from exc
+    except OSError as exc:
+        raise HTTPException(
+            503,
+            detail={"code": "credential_storage_error", "message": "Unable to persist provider credentials on the server."},
+        ) from exc
     return {
         "provider_id": provider_id,
         "configured": True,
@@ -98,7 +103,13 @@ def remove_provider_credential(provider_id: str, request: Request):
     if provider_id not in PROVIDERS:
         raise HTTPException(404, detail={"code": "provider_not_found", "message": "Unknown model provider."})
     manager = request.app.state.registry.dependencies.model_manager
-    manager.credentials.remove(provider_id)
+    try:
+        manager.credentials.remove(provider_id)
+    except OSError as exc:
+        raise HTTPException(
+            503,
+            detail={"code": "credential_storage_error", "message": "Unable to persist provider credentials on the server."},
+        ) from exc
     return {"provider_id": provider_id, "configured": manager.credentials.configured(provider_id)}
 
 
