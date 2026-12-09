@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr, field_validator
 from sqlalchemy.orm import Session
@@ -13,14 +13,14 @@ from app.services.audit import record_audit
 
 router = APIRouter()
 AgentId = Literal["orchestrator", "triage", "malware", "hunter"]
-ProviderId = Literal["nvidia", "deepseek", "openai", "openrouter"]
+ProviderId = Literal["nvidia", "deepseek"]
 
 
 class ModelAssignmentRequest(BaseModel):
-    provider: str = Field(min_length=2, max_length=50)
+    provider: ProviderId
     model_id: str = Field(min_length=1, max_length=300)
 
-    @field_validator("provider", "model_id")
+    @field_validator("model_id")
     @classmethod
     def clean(cls, value: str) -> str:
         value = value.strip()
@@ -47,7 +47,7 @@ async def providers():
 
 @router.get("/providers/{provider_id}/models")
 async def provider_models(
-    provider_id: str = Path(..., pattern=r"^[a-z0-9_-]{2,50}$"),
+    provider_id: ProviderId,
     refresh: bool = Query(default=False),
 ):
     try:

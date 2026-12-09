@@ -266,6 +266,8 @@ export interface ModelProvider {
   provider_id: string;
   display_name: string;
   configured: boolean;
+  preferred?: boolean;
+  recommended_models?: Record<string, string>;
 }
 
 export interface ModelInfo {

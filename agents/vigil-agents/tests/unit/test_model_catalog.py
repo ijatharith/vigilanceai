@@ -17,7 +17,7 @@ async def test_complete_paginated_catalog_and_search(tmp_path):
         return httpx.Response(200, json={"data": items, "has_more": calls == 1})
 
     catalog = ModelCatalog(tmp_path)
-    models, stale = await catalog.fetch(get_provider("openai"), "secret", refresh=True, transport=httpx.MockTransport(handler))
+    models, stale = await catalog.fetch(get_provider("nvidia"), "secret", refresh=True, transport=httpx.MockTransport(handler))
     assert len(models) == 50
     assert calls == 2
     assert not stale

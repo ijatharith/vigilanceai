@@ -358,8 +358,32 @@ function makeMockState() {
   ];
 
   const providerState = {
-    nvidia: { provider_id: "nvidia", display_name: "NVIDIA NIM", configured: false, models: [{ model_id: "nvidia/nemotron-3.5-lightning-30b-a3b", display_name: "Nemotron 3.5 Lightning 30B" }] },
-    openrouter: { provider_id: "openrouter", display_name: "OpenRouter", configured: false, models: [{ model_id: "openai/gpt-4o-mini", display_name: "GPT-4o Mini" }] },
+    nvidia: {
+      provider_id: "nvidia",
+      display_name: "NVIDIA NIM",
+      configured: false,
+      preferred: true,
+      recommended_models: {
+        orchestrator: "nvidia/nemotron-3-ultra-550b-a55b",
+        triage: "nvidia/nemotron-3.5-lightning-30b-a3b",
+        malware: "nvidia/nemotron-3.5-lightning-30b-a3b",
+        hunter: "nvidia/nemotron-3.5-lightning-30b-a3b",
+      },
+      models: [
+        { model_id: "nvidia/nemotron-3-ultra-550b-a55b", display_name: "Nemotron 3 Ultra 550B" },
+        { model_id: "nvidia/nemotron-3.5-lightning-30b-a3b", display_name: "Nemotron 3.5 Lightning 30B" },
+      ],
+    },
+    deepseek: {
+      provider_id: "deepseek",
+      display_name: "DeepSeek",
+      configured: false,
+      preferred: false,
+      models: [
+        { model_id: "deepseek-chat", display_name: "DeepSeek Chat" },
+        { model_id: "deepseek-reasoner", display_name: "DeepSeek Reasoner" },
+      ],
+    },
   };
 
   const auditLogs = [
@@ -568,19 +592,24 @@ function startServer(state) {
         return sendJson(res, 200, {
           success: true,
           data: {
-            offline: { provider_id: "offline", display_name: "Offline (deterministic)", configured: true, models: [{ model_id: "deterministic-readonly-v1", display_name: "Deterministic Read-Only v1" }] },
-            providers: Object.values(state.providerState).map(({ provider_id, display_name, configured }) => ({ provider_id, display_name, configured })),
+            providers: Object.values(state.providerState).map(({ provider_id, display_name, configured, preferred, recommended_models }) => ({
+              provider_id,
+              display_name,
+              configured,
+              preferred,
+              ...(recommended_models ? { recommended_models } : {}),
+            })),
           },
         });
       }
 
       if (apiPath.startsWith("/ai/providers/") && apiPath.endsWith("/models")) {
         const pid = apiPath.split("/")[3];
-        if (pid === "offline") {
-          return sendJson(res, 200, { success: true, data: { provider_id: "offline", models: [{ model_id: "deterministic-readonly-v1", display_name: "Deterministic Read-Only v1" }], stale: false } });
-        }
         const prov = state.providerState[pid];
-        return sendJson(res, 200, { success: true, data: { provider_id: pid, models: prov?.models ?? [], stale: false } });
+        if (!prov) {
+          return sendJson(res, 404, { success: false, error: { code: "provider_not_found", message: "Unsupported provider" } });
+        }
+        return sendJson(res, 200, { success: true, data: { provider_id: pid, models: prov.models, stale: false } });
       }
 
       if (apiPath.startsWith("/ai/providers/") && apiPath.endsWith("/credential")) {
@@ -607,7 +636,7 @@ function startServer(state) {
       }
 
       if (apiPath.startsWith("/ai/agents/") && apiPath.endsWith("/model/probe") && method === "POST") {
-        return sendJson(res, 200, { success: true, data: { capability: "not_applicable" } });
+        return sendJson(res, 200, { success: true, data: { capability: "supported" } });
       }
 
       if (apiPath === "/ai/investigations" && method === "GET") {
@@ -1370,17 +1399,14 @@ async function runMockSuite(cdp, baseUrl, state, trackers) {
     })()`);
     await waitFor(cdp, `document.body.innerText.includes("match these filters") || document.body.innerText.includes("Clear")`);
 
-    // Settings tabs & model card workflow (connect key, save assignment, probe, remove key)
+    // Settings tabs & model card workflow (NVIDIA preferred + DeepSeek only, independent assignments, probe, remove key)
     await goto(cdp, `${baseUrl}/settings`);
     await waitFor(cdp, `document.body.innerText.includes("Wazuh Manager")`);
     await clickByText(cdp, '[role="tab"]', "AI models");
     await waitFor(cdp, `document.querySelector("select")`);
-    await cdp.eval(`(() => {
-      const sel = document.querySelector("select");
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
-      setter.call(sel, "nvidia");
-      sel.dispatchEvent(new Event("change", { bubbles: true }));
-    })()`);
+    const providerOptions = await cdp.eval(`(() => [...document.querySelector("select").options].map((o) => ({ value: o.value, text: o.textContent })))()`);
+    assert.deepEqual(providerOptions.map((o) => o.value), ["nvidia", "deepseek"]);
+    assert.ok(providerOptions[0].text.includes("preferred"));
     await waitFor(cdp, `document.querySelector('input[type="password"]')`);
     await cdp.eval(`(() => {
       const inp = document.querySelector('input[type="password"]');
@@ -1394,6 +1420,26 @@ async function runMockSuite(cdp, baseUrl, state, trackers) {
     await waitFor(cdp, `document.body.innerText.includes("model updated")`);
     await clickByText(cdp, "button", "Test saved model");
     await waitFor(cdp, `document.body.innerText.includes("Capability check finished")`);
+    // Connect DeepSeek independently on the second card (triage) without resetting orchestrator
+    await cdp.eval(`(() => {
+      const selects = [...document.querySelectorAll("select")].filter((s) => [...s.options].some((o) => o.value === "deepseek"));
+      const sel = selects[1];
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
+      setter.call(sel, "deepseek");
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.eval(`(() => {
+      const inputs = [...document.querySelectorAll('input[type="password"]')];
+      const inp = inputs[1];
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(inp, "sk-fake-deepseek-credential-12345");
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await cdp.eval(`(() => {
+      const btns = [...document.querySelectorAll("button")].filter((b) => b.textContent.includes("Connect & load"));
+      btns[btns.length - 1].click();
+    })()`);
+    await waitFor(cdp, `document.body.innerText.includes("Provider connected")`);
     await clickByText(cdp, "button", "Remove UI key");
     await waitFor(cdp, `document.body.innerText.includes("UI credential removed")`);
     await clickByText(cdp, '[role="tab"]', "Security");

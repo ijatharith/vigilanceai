@@ -23,7 +23,7 @@ import type { AgentInfo, IntegrationSettings, ModelInfo, ModelProvider, ServiceC
 import { useApi } from "../lib/useApi";
 
 type Tab = "integrations" | "agents" | "security" | "about";
-type ProviderPayload = { providers: ModelProvider[]; offline: ModelProvider & { models: ModelInfo[] } };
+type ProviderPayload = { providers: ModelProvider[] };
 
 const Secret = ({ ok }: { ok: boolean }) => (ok ? <span className="font-mono tracking-widest text-muted">********</span> : <Badge tone="warn">Missing</Badge>);
 
@@ -40,12 +40,14 @@ function IntegrationCard({ title, check, children, env }: { title: string; check
 
 function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; providers: ProviderPayload; onSaved: () => void }) {
   const { notify } = useApp();
-  const allProviders = [providers.offline, ...providers.providers];
-  const [provider, setProvider] = useState(agent.provider || "offline");
-  const [model, setModel] = useState(agent.model_id || "");
+  const cloudProviders = [...providers.providers].sort((a, b) => Number(!!b.preferred) - Number(!!a.preferred));
+  const savedIsCloud = cloudProviders.some((item) => item.provider_id === agent.provider);
+  const defaultProvider = savedIsCloud ? agent.provider : cloudProviders[0]?.provider_id || "nvidia";
+  const [provider, setProvider] = useState(defaultProvider);
+  const [model, setModel] = useState(savedIsCloud ? agent.model_id || "" : "");
   const [apiKey, setApiKey] = useState("");
   const [credentialReady, setCredentialReady] = useState(
-    provider === "offline" || !!allProviders.find((item) => item.provider_id === provider)?.configured,
+    !!cloudProviders.find((item) => item.provider_id === defaultProvider)?.configured,
   );
   const [credentialBusy, setCredentialBusy] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -61,28 +63,29 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
   };
 
   useEffect(() => {
-    setCredentialReady(
-      provider === "offline" ||
-        !![providers.offline, ...providers.providers].find((item) => item.provider_id === provider)?.configured,
-    );
+    setCredentialReady(!!providers.providers.find((item) => item.provider_id === provider)?.configured);
   }, [provider, providers]);
 
   useEffect(() => {
     const models = catalog.data?.models ?? [];
-    if (models.length && !models.some((item) => item.model_id === model)) setModel(models[0]?.model_id ?? "");
-  }, [catalog.data, model]);
+    if (!models.length) return;
+    if (models.some((item) => item.model_id === model)) return;
+    const preferredModel = providers.providers.find((item) => item.provider_id === provider)?.recommended_models?.[agent.agent_id];
+    const picked = preferredModel && models.some((item) => item.model_id === preferredModel) ? preferredModel : models[0]?.model_id ?? "";
+    setModel(picked);
+  }, [catalog.data, model, provider, providers, agent.agent_id]);
 
   const chooseProvider = (value: string) => {
-    const configured = value === "offline" || !!allProviders.find((item) => item.provider_id === value)?.configured;
+    const meta = cloudProviders.find((item) => item.provider_id === value);
     setProvider(value);
-    setModel(value === "offline" ? "deterministic-readonly-v1" : "");
+    setModel(meta?.recommended_models?.[agent.agent_id] ?? "");
     setApiKey("");
     setForceRefresh(false);
-    setCredentialReady(configured);
+    setCredentialReady(!!meta?.configured);
   };
 
   const saveCredential = async () => {
-    if (provider === "offline" || !apiKey.trim()) return;
+    if (!apiKey.trim()) return;
     setCredentialBusy(true);
     try {
       const result = await api<{ provider_id: string; configured: boolean; models: ModelInfo[] }>(`/ai/providers/${provider}/credential`, {
@@ -91,7 +94,12 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
       });
       setApiKey("");
       setCredentialReady(true);
-      setModel(result.data.models[0]?.model_id ?? "");
+      const preferredModel = cloudProviders.find((item) => item.provider_id === provider)?.recommended_models?.[agent.agent_id];
+      const nextModel =
+        preferredModel && result.data.models.some((item) => item.model_id === preferredModel)
+          ? preferredModel
+          : (result.data.models[0]?.model_id ?? "");
+      setModel(nextModel);
       notify({ tone: "ok", title: "Provider connected", body: `${result.data.models.length} models loaded. The API key remains on the server.` });
       onSaved();
     } catch (error) {
@@ -103,7 +111,6 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
   };
 
   const removeCredential = async () => {
-    if (provider === "offline") return;
     setCredentialBusy(true);
     try {
       const res = await api<{ provider_id: string; configured: boolean }>(`/ai/providers/${provider}/credential`, { method: "DELETE" });
@@ -141,7 +148,7 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
     setProbing(true);
     try {
       const result = await post<{ capability: string }>(`/ai/agents/${agent.agent_id}/model/probe`);
-      notify({ tone: result.data.capability === "supported" || result.data.capability === "not_applicable" ? "ok" : "info", title: "Capability check finished", body: `Structured tool calling: ${result.data.capability.replaceAll("_", " ")}.` });
+      notify({ tone: result.data.capability === "supported" ? "ok" : "info", title: "Capability check finished", body: `Structured tool calling: ${result.data.capability.replaceAll("_", " ")}.` });
     } catch (error) {
       const err = error as ApiError;
       notify({ tone: "fail", title: "Capability check failed", body: `${err.message} (${err.code})` });
@@ -162,21 +169,30 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
           {agent.agent_id === "orchestrator" && <Badge tone="primary">Coordinates specialists</Badge>}
         </div>
       </div>
-      <Select label="1. Provider" value={provider} onChange={chooseProvider} options={allProviders.map((item) => ({ value: item.provider_id, label: `${item.display_name}${item.configured ? " · connected" : " (key missing)"}` }))} />
-      {provider === "offline" ? (
-        <Badge tone="ok">2. No API key required</Badge>
-      ) : (
-        <div className="flex flex-wrap items-end gap-2">
-          <TextInput label={credentialReady ? "2. API key (enter a new key to replace it)" : "2. API key"} type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={credentialReady ? "Configured on server" : "Paste provider API key"} className="min-w-60 flex-1" />
-          <Button loading={credentialBusy} disabled={!apiKey.trim()} onClick={saveCredential}>{credentialReady ? "Replace key" : "Connect & load"}</Button>
-          {credentialReady && (
-            <Button variant="ghost" className="text-muted hover:bg-fail-bg/60 hover:text-fail" disabled={credentialBusy} onClick={removeCredential}>
-              Remove UI key
-            </Button>
-          )}
-        </div>
+      {!savedIsCloud && (
+        <Notice tone="info" title="Internal offline default active">
+          This agent is currently using internal deterministic execution. Connect NVIDIA NIM (preferred) or DeepSeek below and save to assign a cloud model.
+        </Notice>
       )}
-      {!credentialReady && provider !== "offline" ? (
+      <Select
+        label="1. Provider"
+        value={provider}
+        onChange={chooseProvider}
+        options={cloudProviders.map((item) => ({
+          value: item.provider_id,
+          label: `${item.display_name}${item.preferred ? " (preferred)" : ""}${item.configured ? " · connected" : " (key missing)"}`,
+        }))}
+      />
+      <div className="flex flex-wrap items-end gap-2">
+        <TextInput label={credentialReady ? "2. API key (enter a new key to replace it)" : "2. API key"} type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={credentialReady ? "Configured on server" : "Paste provider API key"} className="min-w-60 flex-1" />
+        <Button loading={credentialBusy} disabled={!apiKey.trim()} onClick={saveCredential}>{credentialReady ? "Replace key" : "Connect & load"}</Button>
+        {credentialReady && (
+          <Button variant="ghost" className="text-muted hover:bg-fail-bg/60 hover:text-fail" disabled={credentialBusy} onClick={removeCredential}>
+            Remove UI key
+          </Button>
+        )}
+      </div>
+      {!credentialReady ? (
         <Notice title="Connect this provider">Enter its API key. After validation, every model returned by the provider will be listed here.</Notice>
       ) : catalog.error ? (
         <ErrorState error={catalog.error} onRetry={refreshModels} title="Model catalog unavailable" />
@@ -186,7 +202,7 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
       {catalog.data?.stale && <Notice tone="warn" title="Using cached catalog">The provider could not be reached, so the last successful model list is shown.</Notice>}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="primary" loading={saving} disabled={!credentialReady || !model || saving || !changed} onClick={save}>4. Save assignment</Button>
-        <Button size="sm" loading={probing} disabled={saving || probing || !model || changed} onClick={probe}>Test saved model</Button>
+        <Button size="sm" loading={probing} disabled={saving || probing || !model || changed || !savedIsCloud} onClick={probe}>Test saved model</Button>
         <Button size="sm" variant="ghost" disabled={catalog.loading || !credentialReady} onClick={refreshModels} icon={<Icon.Refresh size={14} />}>Refresh models</Button>
       </div>
       {changed && <span className="text-[11px] text-subtle">Save this assignment before testing it. New agent runs read the latest saved assignment.</span>}

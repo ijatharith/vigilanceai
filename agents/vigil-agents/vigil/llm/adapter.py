@@ -18,6 +18,28 @@ class CloudEgressBlockedError(ProviderInferenceError):
     """Raised before network I/O when cloud inference violates privacy policy."""
 
 
+def classify_http_error(status_code: int, body_text: str = "") -> str | None:
+    """Return a clear, non-secret error message for non-2xx provider responses."""
+    if status_code in (401, 403):
+        return "provider rejected the configured credential or model access"
+    if status_code == 402:
+        return "provider quota or account balance is exhausted"
+    if status_code == 404:
+        return "the selected model is unavailable or not found on this provider"
+    if status_code == 429:
+        lower = body_text.lower()
+        if any(term in lower for term in ("quota", "balance", "insufficient", "credit")):
+            return "provider quota or account balance is exhausted"
+        return "provider rate limit reached; retry later"
+    if 300 <= status_code < 400:
+        return "provider redirect was refused"
+    if status_code >= 500:
+        return f"provider service unavailable ({status_code})"
+    if status_code >= 400:
+        return f"provider rejected the request ({status_code})"
+    return None
+
+
 def _env_flag(name: str, default: bool) -> bool:
     value = os.getenv(name)
     return default if value is None else value.strip().lower() in {"1", "true", "yes", "on"}
@@ -120,14 +142,8 @@ class OpenAICompatibleAdapter:
                 follow_redirects=False,
             ) as client:
                 response = await client.post(f"{self.provider.base_url.rstrip('/')}{self.provider.chat_path}", json=body)
-                if response.status_code in (401, 403):
-                    raise ProviderInferenceError("provider rejected the configured credential or model access")
-                if response.status_code == 429:
-                    raise ProviderInferenceError("provider rate limit reached")
-                if 300 <= response.status_code < 400:
-                    raise ProviderInferenceError("provider redirect was refused")
-                if response.status_code >= 500:
-                    raise ProviderInferenceError(f"provider service unavailable ({response.status_code})")
+                if msg := classify_http_error(response.status_code, response.text if response.status_code == 429 else ""):
+                    raise ProviderInferenceError(msg)
                 response.raise_for_status()
                 message = response.json()["choices"][0]["message"]
                 if not isinstance(message, dict):
@@ -157,16 +173,11 @@ class OpenAICompatibleAdapter:
                 follow_redirects=False,
             ) as client:
                 async with client.stream("POST", url, json={**body, "stream": True}) as response:
-                    if response.status_code in (401, 403):
-                        raise ProviderInferenceError("provider rejected the configured credential or model access")
+                    body_text = ""
                     if response.status_code == 429:
-                        raise ProviderInferenceError("provider rate limit reached")
-                    if 300 <= response.status_code < 400:
-                        raise ProviderInferenceError("provider redirect was refused")
-                    if response.status_code >= 500:
-                        raise ProviderInferenceError(f"provider service unavailable ({response.status_code})")
-                    if response.status_code >= 400:
-                        raise ProviderInferenceError(f"provider rejected the request ({response.status_code})")
+                        body_text = (await response.aread()).decode("utf-8", errors="replace")
+                    if msg := classify_http_error(response.status_code, body_text):
+                        raise ProviderInferenceError(msg)
                     lines = [line async for line in response.aiter_lines()]
             return assemble_stream(lines)
 

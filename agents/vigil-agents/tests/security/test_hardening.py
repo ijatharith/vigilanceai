@@ -17,9 +17,9 @@ async def test_catalog_refuses_cross_origin_next_without_sending_secret(tmp_path
         return httpx.Response(200, json={"data": [{"id": "safe-model"}], "next": "https://untrusted.example/models"})
 
     with pytest.raises(ModelCatalogError, match="changed origin"):
-        await ModelCatalog(tmp_path).fetch(get_provider("openai"), "super-secret", refresh=True, transport=httpx.MockTransport(handler))
+        await ModelCatalog(tmp_path).fetch(get_provider("deepseek"), "super-secret", refresh=True, transport=httpx.MockTransport(handler))
     assert len(requests) == 1
-    assert requests[0].url.host == "api.openai.com"
+    assert requests[0].url.host == "api.deepseek.com"
     assert requests[0].headers["authorization"] == "Bearer super-secret"
 
 

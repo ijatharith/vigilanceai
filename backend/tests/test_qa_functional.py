@@ -480,11 +480,15 @@ def test_investigations_submission_lifecycle_review_report_and_delete(monkeypatc
 def test_ai_settings_validation_error_states_and_audit_logging(monkeypatch):
     client, _ = _make_client()
     try:
-        # Invalid provider & short key rejected at FastAPI boundary
+        # Invalid / unsupported providers & short key rejected at FastAPI boundary
         assert client.put("/api/v1/ai/providers/unknown/credential", json={"api_key": "sk-12345678"}).status_code == 422
+        assert client.put("/api/v1/ai/providers/openai/credential", json={"api_key": "sk-12345678"}).status_code == 422
+        assert client.put("/api/v1/ai/providers/openrouter/credential", json={"api_key": "sk-12345678"}).status_code == 422
         assert client.put("/api/v1/ai/providers/nvidia/credential", json={"api_key": "short"}).status_code == 422
-        assert client.put("/api/v1/ai/agents/invalid/model", json={"provider": "offline", "model_id": "deterministic-readonly-v1"}).status_code == 422
-        assert client.put("/api/v1/ai/agents/triage/model", json={"provider": "offline", "model_id": "bad\x00id"}).status_code == 422
+        assert client.put("/api/v1/ai/agents/invalid/model", json={"provider": "nvidia", "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b"}).status_code == 422
+        assert client.put("/api/v1/ai/agents/triage/model", json={"provider": "offline", "model_id": "deterministic-readonly-v1"}).status_code == 422
+        assert client.put("/api/v1/ai/agents/triage/model", json={"provider": "openai", "model_id": "gpt-4o-mini"}).status_code == 422
+        assert client.put("/api/v1/ai/agents/triage/model", json={"provider": "nvidia", "model_id": "bad\x00id"}).status_code == 422
 
         # Upstream credential rejection & privacy-gate probe block
         monkeypatch.setattr(
@@ -503,14 +507,17 @@ def test_ai_settings_validation_error_states_and_audit_logging(monkeypatch):
         assert r_probe.status_code == 409
         assert r_probe.json()["error"]["code"] == "MODEL_PROBE_FAILED"
 
-        # Successful model assignment
+        # Successful independent model assignment for NVIDIA and DeepSeek
         monkeypatch.setattr(
             ai_settings.vigil_agents,
             "assign_model",
-            AsyncMock(return_value={"agent_id": "triage", "provider": "offline", "model_id": "deterministic-readonly-v1"}),
+            AsyncMock(side_effect=[
+                {"agent_id": "orchestrator", "provider": "nvidia", "model_id": "nvidia/nemotron-3-ultra-550b-a55b"},
+                {"agent_id": "triage", "provider": "deepseek", "model_id": "deepseek-chat"},
+            ]),
         )
-        r_assign = client.put("/api/v1/ai/agents/triage/model", json={"provider": "offline", "model_id": "deterministic-readonly-v1"})
-        assert r_assign.status_code == 200
+        assert client.put("/api/v1/ai/agents/orchestrator/model", json={"provider": "nvidia", "model_id": "nvidia/nemotron-3-ultra-550b-a55b"}).status_code == 200
+        assert client.put("/api/v1/ai/agents/triage/model", json={"provider": "deepseek", "model_id": "deepseek-chat"}).status_code == 200
 
         # Audit logs never contain raw API key and are append-only (no write routes)
         audits = client.get("/api/v1/audit-logs")

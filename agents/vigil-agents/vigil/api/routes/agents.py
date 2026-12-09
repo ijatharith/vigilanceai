@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from vigil.api.auth import require_bearer
 from vigil.llm.model_catalog import ModelCatalogError
-from vigil.llm.provider_registry import PROVIDERS
+from vigil.llm.provider_registry import PREFERRED_MODELS, PREFERRED_PROVIDER_ID, PROVIDERS
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_bearer)])
 
@@ -46,15 +46,11 @@ def providers(request: Request):
                 "provider_id": provider.provider_id,
                 "display_name": provider.display_name,
                 "configured": credentials.configured(provider.provider_id),
+                "preferred": provider.provider_id == PREFERRED_PROVIDER_ID,
+                **({"recommended_models": PREFERRED_MODELS} if provider.provider_id == PREFERRED_PROVIDER_ID else {}),
             }
             for provider in PROVIDERS.values()
         ],
-        "offline": {
-            "provider_id": "offline",
-            "display_name": "Offline deterministic",
-            "configured": True,
-            "models": [{"model_id": "deterministic-readonly-v1", "display_name": "Deterministic read-only v1"}],
-        },
     }
 
 
@@ -64,10 +60,8 @@ async def provider_models(
     request: Request,
     refresh: bool = Query(default=False),
 ):
-    if provider_id == "offline":
-        return {"provider_id": provider_id, "models": [{"model_id": "deterministic-readonly-v1", "display_name": "Deterministic read-only v1"}], "stale": False}
     if provider_id not in PROVIDERS:
-        raise HTTPException(404, detail={"code": "provider_not_found", "message": "Unknown model provider."})
+        raise HTTPException(404, detail={"code": "provider_not_found", "message": "Unknown or unsupported model provider."})
     try:
         models, stale = await request.app.state.registry.dependencies.model_manager.models(provider_id, refresh=refresh)
     except (RuntimeError, ModelCatalogError) as exc:
@@ -112,7 +106,7 @@ def remove_provider_credential(provider_id: str, request: Request):
 def assign_model(agent_id: str, body: ModelAssignment, request: Request):
     manager = request.app.state.registry.dependencies.model_manager
     try:
-        manager.assign(agent_id, body.provider, body.model_id)
+        manager.assign(agent_id, body.provider, body.model_id, allow_internal_offline=False)
     except ValueError as exc:
         raise HTTPException(422, detail={"code": "invalid_model_assignment", "message": str(exc)}) from exc
     provider, model_id = manager.assignment(agent_id)

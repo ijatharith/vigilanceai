@@ -48,7 +48,14 @@ class ModelCatalog:
                     response = await client.get(url)
                     if response.status_code in (401, 403):
                         raise ModelCatalogError("provider rejected the API key")
+                    if response.status_code == 402:
+                        raise ModelCatalogError("provider quota or account balance is exhausted")
+                    if response.status_code == 404:
+                        raise ModelCatalogError("provider model catalog endpoint was not found")
                     if response.status_code == 429:
+                        lower = response.text.lower()
+                        if any(term in lower for term in ("quota", "balance", "insufficient", "credit")):
+                            raise ModelCatalogError("provider quota or account balance is exhausted")
                         raise ModelCatalogError("provider rate limit reached; retry later")
                     if 300 <= response.status_code < 400:
                         raise ModelCatalogError("provider catalog redirect was refused")

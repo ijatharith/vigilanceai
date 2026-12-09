@@ -42,8 +42,8 @@ async def test_adapter_blocks_by_default_before_network_call():
         return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
 
     adapter = OpenAICompatibleAdapter(
-        get_provider("openai"),
-        "gpt-4o-mini",
+        get_provider("deepseek"),
+        "deepseek-chat",
         "sk-fake-test-token",
         transport=httpx.MockTransport(handler),
     )
@@ -145,3 +145,22 @@ async def test_offline_deterministic_mode_unaffected_when_cloud_disabled(tmp_pat
     assert result.run_status == AgentStatus.COMPLETED
     assert result.model_provider == "offline"
     assert result.model_id == "deterministic-readonly-v1"
+
+
+@pytest.mark.asyncio
+async def test_privacy_gate_blocks_both_nvidia_and_deepseek_when_disabled(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-fake-test-token")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-fake-deepseek-token")
+    settings = _settings(tmp_path, connector_mode="mock", cloud_egress_mode="disabled")
+    store = VigilStore(settings.database_url)
+    store.set_assignment("orchestrator", "nvidia", "nvidia/nemotron-3-ultra-550b-a55b")
+    store.set_assignment("triage", "deepseek", "deepseek-chat")
+    registry = build_registry(settings=settings, store=store, load_external_plugins=False)
+
+    payload = json.loads((FIXTURES_DIR / "alerts" / "ssh_bruteforce.json").read_text(encoding="utf-8"))
+    alert = AlertEnvelope.from_payload(payload, source="fixture")
+    for agent_id, expected_provider in (("orchestrator", "nvidia"), ("triage", "deepseek")):
+        res = await registry.create(agent_id).run(AgentRequest(alert=alert))
+        assert res.run_status == AgentStatus.FAILED
+        assert res.model_provider == expected_provider
+        assert any("privacy policy" in gap.lower() for gap in res.evidence_gaps)
