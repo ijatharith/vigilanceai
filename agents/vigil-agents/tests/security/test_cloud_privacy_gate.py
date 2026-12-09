@@ -152,7 +152,8 @@ def test_allow_real_is_an_explicit_opt_in_for_real_telemetry():
     # Explicit opt-in lets real Wazuh alerts reach the assigned provider.
     enforce_cloud_egress("allow_real", alert=real_alert, fixture_dir=FIXTURES_DIR, connector_mode="wazuh")
     enforce_cloud_egress(" ALLOW_REAL ", alert=real_alert, connector_mode="wazuh")
+    enforce_cloud_egress("enabled", alert=real_alert, connector_mode="wazuh")
     # Default and near-miss values stay fail-closed.
-    for mode in ("disabled", "", "allow-real", "allow_real_x", "synthetic_only"):
+    for mode in ("disabled", "", "allow-real", "allow_real_x", "enable", "synthetic_only"):
         with pytest.raises(CloudEgressBlockedError):
             enforce_cloud_egress(mode, alert=real_alert, fixture_dir=FIXTURES_DIR, connector_mode="wazuh")

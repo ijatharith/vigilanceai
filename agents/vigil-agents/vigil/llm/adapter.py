@@ -150,25 +150,33 @@ class OpenAICompatibleAdapter:
         total = max(30.0, min(_env_number("VIGIL_LLM_TOTAL_TIMEOUT", 600.0), 1800.0))
         url = f"{self.provider.base_url.rstrip('/')}{self.provider.chat_path}"
 
+        retries = max(0, min(_env_number("VIGIL_LLM_TIMEOUT_RETRIES", 1, int), 2))
+
         async def run() -> dict[str, Any]:
-            async with httpx.AsyncClient(
-                headers={"Authorization": f"Bearer {self.api_key}", "Accept": "text/event-stream"},
-                timeout=httpx.Timeout(idle, connect=8), transport=self.transport,
-                follow_redirects=False,
-            ) as client:
-                async with client.stream("POST", url, json={**body, "stream": True}) as response:
-                    if response.status_code in (401, 403):
-                        raise ProviderInferenceError("provider rejected the configured credential or model access")
-                    if response.status_code == 429:
-                        raise ProviderInferenceError("provider rate limit reached")
-                    if 300 <= response.status_code < 400:
-                        raise ProviderInferenceError("provider redirect was refused")
-                    if response.status_code >= 500:
-                        raise ProviderInferenceError(f"provider service unavailable ({response.status_code})")
-                    if response.status_code >= 400:
-                        raise ProviderInferenceError(f"provider rejected the request ({response.status_code})")
-                    lines = [line async for line in response.aiter_lines()]
-            return assemble_stream(lines)
+            for attempt in range(retries + 1):
+                try:
+                    async with httpx.AsyncClient(
+                        headers={"Authorization": f"Bearer {self.api_key}", "Accept": "text/event-stream"},
+                        timeout=httpx.Timeout(idle, connect=8), transport=self.transport,
+                        follow_redirects=False,
+                    ) as client:
+                        async with client.stream("POST", url, json={**body, "stream": True}) as response:
+                            if response.status_code in (401, 403):
+                                raise ProviderInferenceError("provider rejected the configured credential or model access")
+                            if response.status_code == 429:
+                                raise ProviderInferenceError("provider rate limit reached")
+                            if 300 <= response.status_code < 400:
+                                raise ProviderInferenceError("provider redirect was refused")
+                            if response.status_code >= 500:
+                                raise ProviderInferenceError(f"provider service unavailable ({response.status_code})")
+                            if response.status_code >= 400:
+                                raise ProviderInferenceError(f"provider rejected the request ({response.status_code})")
+                            lines = [line async for line in response.aiter_lines()]
+                    return assemble_stream(lines)
+                except (httpx.TimeoutException, httpx.RemoteProtocolError):
+                    if attempt >= retries:
+                        raise
+                    await asyncio.sleep(2.0)
 
         try:
             return await asyncio.wait_for(run(), timeout=total)

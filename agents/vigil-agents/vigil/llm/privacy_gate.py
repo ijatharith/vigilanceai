@@ -61,15 +61,16 @@ def enforce_cloud_egress(
     is_probe: bool = False,
 ) -> None:
     normalized = (mode or "disabled").strip().lower()
-    if normalized == "allow_real":
+    if normalized in {"allow_real", "enabled"}:
         # Explicit operator opt-in: real alerts and Wazuh tool output are sent
         # verbatim to the assigned cloud provider. Never the default.
+        # "enabled" is the alias already used in VM101's .env.
         return
     if normalized != "synthetic_only":
         raise CloudEgressBlockedError(
             "External cloud LLM inference is disabled by server privacy policy "
             "(VIGIL_CLOUD_EGRESS_MODE=disabled). Use offline deterministic agents "
-            "or explicitly authorize synthetic_only or allow_real mode."
+            "or explicitly authorize synthetic_only, allow_real or enabled mode."
         )
     if is_probe:
         return
