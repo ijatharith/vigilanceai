@@ -142,3 +142,21 @@ def test_specialist_save_does_not_prematurely_complete_case(registry):
     orch_result = specialist_result.model_copy(update={"agent_id": "orchestrator", "run_id": "run-orch"})
     store.save_result(orch_result)
     assert store.get_case(case_id)["status"] == AgentStatus.COMPLETED.value
+
+
+def test_long_model_narrative_is_not_cut_mid_sentence():
+    from vigil.agents.base import BaseAgent
+
+    ctx = _ctx("orchestrator", {"alert": {"attack": "SSH", "ip": "192.0.2.10"}})
+    # A realistic ~3.5k-char markdown report must survive intact.
+    report = "### Assessment\n\n" + ("Single isolated sshd invalid-user event. " * 60) + "\n\n### Analyst Review Recommended\n\n1. Verify the account.\n2. Confirm whether 192.0.2.10 is an expected scanner, then close."
+    assert len(report) > 2000
+    assert BaseAgent.model_narrative(ctx, RuntimeResult(narrative=report)) == report
+
+    # An oversized narrative is still bounded, cut at a line boundary, and marked as shortened.
+    huge = "\n".join(f"Line {i}: " + "x" * 80 for i in range(400))
+    out = BaseAgent.model_narrative(ctx, RuntimeResult(narrative=huge))
+    assert out is not None and len(out) <= BaseAgent.MAX_NARRATIVE_CHARS + 200
+    body, _, note = out.rpartition("\n\n")
+    assert "shortened" in note.lower()
+    assert body.splitlines()[-1].endswith("x" * 80)  # last kept line is complete

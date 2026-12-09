@@ -4,6 +4,7 @@ import { humanize, formatDateTime } from "../lib/format";
 import type { AgentResult, CaseReport, CaseRow, InvestigationStatus, ObservedFact } from "../lib/types";
 import { useApi } from "../lib/useApi";
 import { Icon } from "./icons";
+import { Markdown } from "./markdown";
 import { AssessmentBadge, Badge, EmptyState, JsonBlock, Mono, RunStatusBadge, SectionLabel, Table, tdClass, type Tone } from "./ui";
 
 const JOB_TERMINAL = new Set(["completed", "partial", "failed", "cancelled"]);
@@ -131,7 +132,7 @@ export function FindingsList({ facts }: { facts: ObservedFact[] }) {
               <Badge tone={tone}>{label}</Badge>
               {f.claims.length > 0 && <span className="text-[11px] text-subtle">{f.claims.length} machine-checked claim{f.claims.length === 1 ? "" : "s"}</span>}
             </div>
-            <p className="m-0 whitespace-pre-line text-[13px] leading-relaxed">{f.statement}</p>
+            <Markdown text={f.statement} className="text-[13px]" />
             <EvidenceChips ids={f.evidence_ids} />
           </li>
         );

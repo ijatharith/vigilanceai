@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { Icon } from "../components/icons";
+import { CollapsibleMarkdown } from "../components/markdown";
 import { BulletList, CaseLink, InvestigationProgress, SafetyBadges, useInvestigation } from "../components/investigation";
 import {
   AssessmentBadge,
@@ -91,7 +92,7 @@ function ActiveRun({ caseId }: { caseId: string }) {
             <AssessmentBadge value={r.security_assessment} />
             <SafetyBadges report={r} />
           </div>
-          <p className="m-0 whitespace-pre-line text-[14px] leading-relaxed">{r.executive_summary}</p>
+          <CollapsibleMarkdown text={r.executive_summary} />
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="flex flex-col gap-2">
               <SectionLabel>Missing information</SectionLabel>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { Icon } from "../components/icons";
+import { CollapsibleMarkdown } from "../components/markdown";
 import {
   BulletList,
   FindingsList,
@@ -347,7 +348,7 @@ export default function IncidentDetail() {
           ) : (
             <>
               <Panel title="What happened?" aside={<Badge tone="info">AI summary · untrusted text</Badge>}>
-                <p className="m-0 whitespace-pre-line text-[14px] leading-relaxed">{summaryView.whatHappened}</p>
+                <CollapsibleMarkdown text={summaryView.whatHappened} />
               </Panel>
 
               <Panel title="Why does it matter?" aside={<AssessmentBadge value={r.security_assessment} />}>

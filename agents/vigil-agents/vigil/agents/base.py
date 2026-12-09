@@ -45,6 +45,9 @@ class BaseAgent(ABC):
     def interpret_result(self, context: CaseContext, runtime_result: RuntimeResult, started_at: datetime) -> AgentResult: ...
 
     _FALLBACK_NARRATIVE = "Investigation ended without a usable model conclusion."
+    # Bound stored model text, but generously: LLM reports are usually 2-6k chars of
+    # markdown, and a hard cut mid-sentence (the old 2000 limit) loses the conclusion.
+    MAX_NARRATIVE_CHARS = 12_000
 
     @classmethod
     def model_narrative(cls, context: CaseContext, runtime_result: RuntimeResult) -> str | None:
@@ -53,7 +56,15 @@ class BaseAgent(ABC):
         text = (runtime_result.narrative or "").strip()
         if not text or text == cls._FALLBACK_NARRATIVE:
             return None
-        return text[:2000]
+        if len(text) <= cls.MAX_NARRATIVE_CHARS:
+            return text
+        # Cut at the last paragraph or line break inside the budget, never mid-sentence.
+        head = text[: cls.MAX_NARRATIVE_CHARS]
+        cut = max(head.rfind("\n\n"), head.rfind("\n"))
+        if cut < cls.MAX_NARRATIVE_CHARS // 2:
+            cut = head.rfind(" ")
+        head = head[: cut if cut > 0 else cls.MAX_NARRATIVE_CHARS].rstrip()
+        return f"{head}\n\n*(Model summary shortened: {len(text) - len(head)} characters omitted.)*"
 
     @classmethod
     def model_inference_fact(
