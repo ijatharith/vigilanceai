@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, NavLink, Outlet, useLocation } from "react-router";
 import { useApp } from "../lib/appContext";
 import { formatRelative } from "../lib/format";
 import { Icon } from "./icons";
@@ -192,19 +192,8 @@ const CRUMBS: Record<string, string> = {
 
 function TopBar({ onMenu }: { onMenu: () => void }) {
   const { pathname } = useLocation();
-  const navigate = useNavigate();
   const { stats } = useApp();
-  const [q, setQ] = useState("");
   const parts = pathname.split("/").filter(Boolean);
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    const term = q.trim();
-    if (!term) return;
-    if (/^case-[0-9a-f]{12}$/.test(term)) navigate(`/incidents/${term}`);
-    else navigate(`/alerts?q=${encodeURIComponent(term)}`);
-    setQ("");
-  };
 
   return (
     <header className="sticky top-0 z-20 flex min-h-16 flex-wrap items-center gap-3 border-b border-line bg-bg/95 px-4 py-2.5 backdrop-blur sm:px-6 lg:px-8">
@@ -223,16 +212,6 @@ function TopBar({ onMenu }: { onMenu: () => void }) {
           );
         })}
       </nav>
-      <form onSubmit={submit} role="search" className="order-last flex w-full items-center gap-2 rounded-lg border border-line bg-surface px-3 transition-colors duration-150 focus-within:border-accent sm:order-none sm:w-72">
-        <Icon.Search size={15} className="flex-none text-subtle" />
-        <input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Search alerts or case-…"
-          aria-label="Global search"
-          className="min-h-9 w-full border-0 bg-transparent text-[13px] text-fg outline-none placeholder:text-subtle"
-        />
-      </form>
       {stats?.latest_alert_at && (
         <span className="hidden text-xs text-subtle xl:inline" title="Timestamp of the newest alert stored in PostgreSQL">
           Newest alert {formatRelative(stats.latest_alert_at)}

@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { ActivityChart, SeverityDistribution, SeverityLegend } from "../components/charts";
 import { Icon } from "../components/icons";
-import { CaseLink, useInvestigation } from "../components/investigation";
 import {
   AssessmentBadge,
   Badge,
@@ -16,78 +15,14 @@ import {
   Panel,
   RunStatusBadge,
   SeverityBadge,
-  SourceTag,
   Table,
   rowButtonClass,
   tdClass,
 } from "../components/ui";
-import type { ApiError } from "../lib/api";
 import { useApp } from "../lib/appContext";
-import { formatDateTime, formatRelative } from "../lib/format";
+import { formatDateTime } from "../lib/format";
 import type { CaseRow, DashboardStats, StoredAlert, WazuhAgentsResponse } from "../lib/types";
 import { useApi } from "../lib/useApi";
-
-function AiBriefing({
-  cases,
-  settled,
-  error,
-  onRetry,
-}: {
-  cases: CaseRow[] | undefined;
-  settled: boolean;
-  error: ApiError | null;
-  onRetry: () => void;
-}) {
-  const latest = cases?.find((c) => c.status === "completed" || c.status === "partial") ?? null;
-  const { report } = useInvestigation(latest?.case_id ?? null);
-  const r = report.data;
-
-  return (
-    <Panel
-      title={
-        <span className="flex items-center gap-2">
-          <Icon.Sparkle size={16} className="text-accent" /> AI security briefing
-        </span>
-      }
-      aside={<SourceTag kind="live">AI-generated</SourceTag>}
-    >
-      {error ? (
-        <ErrorState error={error} title="AI briefing unavailable" onRetry={onRetry} />
-      ) : !settled ? (
-        <LoadingRows rows={3} />
-      ) : !latest ? (
-        <EmptyState title="No completed investigation yet" icon={<Icon.Bot size={22} />} action={<Link to="/ai-analyst" className="text-[13px] text-accent">Start one in AI Analyst →</Link>}>
-          The briefing summarises the most recent VIGIL investigation. It is never generated without one.
-        </EmptyState>
-      ) : report.error ? (
-        <ErrorState error={report.error} title="AI briefing unavailable" onRetry={report.reload} />
-      ) : !r ? (
-        <LoadingRows rows={3} />
-      ) : (
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-            <AssessmentBadge value={r.security_assessment} />
-            <span>
-              From <CaseLink caseId={r.case_id} /> · {latest.alert_summary ?? "alert"} · {formatRelative(latest.updated_at)}
-            </span>
-          </div>
-          <p className="m-0 whitespace-pre-line text-[13.5px] leading-relaxed">{r.executive_summary}</p>
-          {r.supported_findings.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 text-xs text-muted">
-              Linked evidence:
-              {r.supported_findings.flatMap((f) => f.evidence_ids).slice(0, 6).map((id) => (
-                <Mono key={id} className="text-accent">{id}</Mono>
-              ))}
-            </div>
-          )}
-          <p className="m-0 border-t border-line pt-2.5 text-[11.5px] text-subtle">
-            AI output is an interpretation of bounded evidence, not verified fact. It does not confirm a compromise. An analyst must review the case.
-          </p>
-        </div>
-      )}
-    </Panel>
-  );
-}
 
 export default function Overview() {
   const navigate = useNavigate();
@@ -192,8 +127,8 @@ export default function Overview() {
         </Panel>
       </div>
 
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        <Panel className="xl:col-span-7" title="Recent alerts" aside={<Link to="/alerts" className="text-accent">View all →</Link>}>
+      <div className="grid grid-cols-1 gap-5">
+        <Panel title="Recent alerts" aside={<Link to="/alerts" className="text-accent">View all →</Link>}>
           {recent.error ? (
             <ErrorState error={recent.error} onRetry={recent.reload} />
           ) : !recent.settled ? (
@@ -228,10 +163,6 @@ export default function Overview() {
             <EmptyState title="No stored alerts yet" />
           )}
         </Panel>
-
-        <div className="flex flex-col gap-5 xl:col-span-5">
-          <AiBriefing cases={cases.data} settled={cases.settled} error={cases.error} onRetry={cases.reload} />
-        </div>
       </div>
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
