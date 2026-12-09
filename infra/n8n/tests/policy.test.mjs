@@ -74,4 +74,9 @@ t('failure result redacts bearer tokens', () => {
   const out = run('Failure result', { error: 'auth failed Bearer supersecrettoken123' }, {}, { 'Approved response webhook': req({ action_type: 'block_ip' }) })[0].json;
   assert.equal(out.result.error, 'auth failed Bearer [redacted]');
 });
+t('special IPv4 and mapped ranges refused', () => {
+  for (const ip of ['0.0.0.0', '0.0.0.1', '224.0.0.1', '240.0.0.1', '255.255.255.255', '::ffff:240.0.0.1']) {
+    throws({ action_type: 'block_ip', agent_id: '001', target: ip }, {}, /protected/);
+  }
+});
 console.log(`N8N POLICY OK (${n})`);

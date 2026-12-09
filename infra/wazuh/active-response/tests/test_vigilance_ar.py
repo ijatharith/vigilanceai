@@ -203,7 +203,7 @@ def test_isolate_undo_propagates_iptables_failure(tmp_path):
 
 
 def test_block_special_and_mapped_ips_refused(tmp_path):
-    for bad_ip in ("0.0.0.1", "240.0.0.1", "255.255.255.255", "::ffff:192.168.0.12", "fe80::1"):
+    for bad_ip in ("0.0.0.0", "0.0.0.1", "224.0.0.1", "240.0.0.1", "255.255.255.255", "::ffff:192.168.0.12", "::ffff:240.0.0.1", "fe80::1"):
         r = Runner()
         code, entry = run(tmp_path, "vigilance-block-ip", r, op="apply", request_id="resp-0123456789ab", srcip=bad_ip)
         assert code == 3 and entry["result"] == "refused"

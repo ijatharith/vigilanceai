@@ -283,7 +283,7 @@ def test_undo_rejected_allows_new_undo_and_mode_mismatch_blocked(client, monkeyp
 # --- Policy parity: protected CIDRs, reserved/broadcast/this-net IPs, users, agent-000 ---
 
 
-@pytest.mark.parametrize("ip", ["0.0.0.0", "0.0.0.1", "127.0.0.1", "169.254.1.1", "224.0.0.1", "240.0.0.1", "255.255.255.255", "::", "::1", "fe80::1", "ff02::1", "::ffff:192.168.0.12", "::ffff:127.0.0.1"])
+@pytest.mark.parametrize("ip", ["0.0.0.0", "0.0.0.1", "127.0.0.1", "169.254.1.1", "224.0.0.1", "240.0.0.1", "255.255.255.255", "::", "::1", "fe80::1", "ff02::1", "::ffff:0.0.0.1", "::ffff:192.168.0.12", "::ffff:127.0.0.1", "::ffff:240.0.0.1"])
 def test_protected_special_ips_blocked(ip):
     with pytest.raises(PolicyError) as exc:
         check_ip(ip, ["192.168.0.0/24", "100.64.0.0/10"])
