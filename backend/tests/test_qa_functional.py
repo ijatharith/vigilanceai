@@ -14,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api import ai_settings, dashboard, investigations, routes, system
-from app.core.config import settings
+from app.core.config import _csv, settings
 from app.database.connection import Base, get_db
 from app.database.models import Alert, AuditEvent, InvestigationCase, ResponseRequest
 from app.integrations import indexer as indexer_mod
@@ -520,3 +520,14 @@ def test_ai_settings_validation_error_states_and_audit_logging(monkeypatch):
         assert client.delete("/api/v1/audit-logs").status_code == 405
     finally:
         _clear_overrides()
+
+
+def test_config_csv_falls_back_to_default_when_env_empty(monkeypatch):
+    monkeypatch.setenv("SOAR_PROTECTED_IPS", "")
+    assert _csv("SOAR_PROTECTED_IPS", "192.168.0.0/24,100.64.0.0/10") == ["192.168.0.0/24", "100.64.0.0/10"]
+    monkeypatch.setenv("SOAR_PROTECTED_IPS", "   ")
+    assert _csv("SOAR_PROTECTED_IPS", "192.168.0.0/24,100.64.0.0/10") == ["192.168.0.0/24", "100.64.0.0/10"]
+    monkeypatch.setenv("SOAR_PROTECTED_IPS", "10.0.0.0/8, ")
+    assert _csv("SOAR_PROTECTED_IPS", "192.168.0.0/24,100.64.0.0/10") == ["10.0.0.0/8"]
+    monkeypatch.setenv("SOAR_ALLOWED_AGENTS", "")
+    assert _csv("SOAR_ALLOWED_AGENTS", "") == []

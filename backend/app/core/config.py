@@ -9,7 +9,8 @@ load_dotenv()
 
 
 def _csv(name: str, default: str) -> list[str]:
-    return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
+    raw = (os.getenv(name) or "").strip() or default
+    return [item.strip() for item in raw.split(",") if item.strip()]
 
 
 class Settings:
