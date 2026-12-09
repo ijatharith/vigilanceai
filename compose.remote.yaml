@@ -4,6 +4,7 @@ x-agents-environment: &agents-environment
   VIGIL_DATABASE_URL: postgresql+psycopg://vigilance:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/vigilance
   VIGIL_API_TOKEN: ${VIGIL_AGENTS_TOKEN:?set VIGIL_AGENTS_TOKEN}
   VIGIL_CONNECTOR_MODE: wazuh
+  VIGIL_CLOUD_EGRESS_MODE: ${VIGIL_CLOUD_EGRESS_MODE:-disabled}
   VIGIL_FIXTURE_DIR: /app/fixtures
   VIGIL_ANALYSIS_DIR: /app/fixtures/safe_samples
   VIGIL_WAZUH_INDEXER_URL: https://127.0.0.1:9200
@@ -131,7 +132,7 @@ services:
     network_mode: service:wazuh-tunnel
     environment:
       DATABASE_URL: postgresql+psycopg://vigilance:${POSTGRES_PASSWORD}@postgres:5432/vigilance
-      FRONTEND_ORIGIN: http://192.168.0.22:8080
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://127.0.0.1:8080}
       WAZUH_API_URL: https://192.168.0.12:55000
       WAZUH_API_USERNAME: ${WAZUH_API_USERNAME:-wazuh-wui}
       WAZUH_API_PASSWORD: ${WAZUH_API_PASSWORD:?set WAZUH_API_PASSWORD}
@@ -166,7 +167,7 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "0.0.0.0:8080:8080"
+      - "${FRONTEND_BIND_IP:-127.0.0.1}:8080:8080"
     networks: [vigilance]
 
   n8n:
@@ -213,7 +214,7 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "0.0.0.0:5678:5678"
+      - "${N8N_BIND_IP:-127.0.0.1}:5678:5678"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5678/healthz || exit 1"]
       interval: 15s

@@ -35,7 +35,7 @@ async def test_nvidia_request_streams_with_thinking_settings(monkeypatch):
         seen.update(json.loads(request.content))
         return httpx.Response(200, text=sse({"choices": [{"delta": {"content": "ok"}}]}), headers={"content-type": "text/event-stream"})
 
-    adapter = OpenAICompatibleAdapter(get_provider("nvidia"), "nvidia/nemotron-3-ultra-550b-a55b", "k", transport=httpx.MockTransport(handler))
+    adapter = OpenAICompatibleAdapter(get_provider("nvidia"), "nvidia/nemotron-3-ultra-550b-a55b", "k", transport=httpx.MockTransport(handler), egress_authorized=True)
     msg = await adapter.complete(messages=[{"role": "user", "content": "hi"}], tools=[])
     assert msg["content"] == "ok"
     assert seen["stream"] is True
@@ -46,7 +46,7 @@ async def test_nvidia_request_streams_with_thinking_settings(monkeypatch):
 @pytest.mark.asyncio
 async def test_nvidia_auth_failure_is_safe():
     transport = httpx.MockTransport(lambda r: httpx.Response(401, text="nope"))
-    adapter = OpenAICompatibleAdapter(get_provider("nvidia"), "m", "secret-key", transport=transport)
+    adapter = OpenAICompatibleAdapter(get_provider("nvidia"), "m", "secret-key", transport=transport, egress_authorized=True)
     with pytest.raises(ProviderInferenceError) as err:
         await adapter.complete(messages=[{"role": "user", "content": "hi"}], tools=[])
     assert "secret-key" not in str(err.value)

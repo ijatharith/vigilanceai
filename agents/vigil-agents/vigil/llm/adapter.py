@@ -14,6 +14,10 @@ class ProviderInferenceError(RuntimeError):
     pass
 
 
+class CloudEgressBlockedError(ProviderInferenceError):
+    """Raised before network I/O when cloud inference violates privacy policy."""
+
+
 def _env_flag(name: str, default: bool) -> bool:
     value = os.getenv(name)
     return default if value is None else value.strip().lower() in {"1", "true", "yes", "on"}
@@ -81,13 +85,26 @@ def assemble_stream(lines: list[str]) -> dict[str, Any]:
 class OpenAICompatibleAdapter:
     """OpenAI-compatible chat adapter. Tool execution remains inside VIGIL."""
 
-    def __init__(self, provider: ProviderDefinition, model_id: str, api_key: str, transport: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(
+        self,
+        provider: ProviderDefinition,
+        model_id: str,
+        api_key: str,
+        transport: httpx.AsyncBaseTransport | None = None,
+        *,
+        egress_authorized: bool = False,
+    ) -> None:
         self.provider = provider
         self.model_id = model_id
         self.api_key = api_key
         self.transport = transport
+        self.egress_authorized = egress_authorized
 
     async def complete(self, *, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
+        if not self.egress_authorized:
+            raise CloudEgressBlockedError(
+                "External cloud LLM inference was blocked because egress was not authorized by server privacy policy."
+            )
         body: dict[str, Any] = {"model": self.model_id, "messages": messages}
         if tools:
             body.update({"tools": tools, "tool_choice": "auto"})

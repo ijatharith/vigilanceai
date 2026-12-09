@@ -104,7 +104,7 @@ class BaseAgent(ABC):
         for tool in self.get_tool_specs():
             tool_registry.register(tool)
         try:
-            adapter = self.dependencies.model_manager.adapter_for(self.agent_id)
+            adapter = self.dependencies.model_manager.adapter_for(self.agent_id, alert=request.alert)
             runtime_result = await self.dependencies.runtime.execute(
                 context=context,
                 instructions=self.build_instructions(context),

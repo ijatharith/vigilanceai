@@ -22,7 +22,7 @@ backup_env() {
 }
 wait_healthy() {
   for _ in $(seq 1 40); do
-    if curl -fsS http://127.0.0.1:8080/api/v1/health 2>/dev/null | python3 -c 'import sys,json
+    if curl -fsS http://127.0.0.1:8000/api/v1/health 2>/dev/null | python3 -c 'import sys,json
 d=json.load(sys.stdin)["data"]; s=d["services"]
 print(d["overall"], " ".join(k+"="+str(v["status"]) for k,v in s.items())); sys.exit(0 if d["overall"]=="healthy" else 1)' 2>/dev/null; then return 0; fi
     sleep 5
@@ -32,7 +32,7 @@ print(d["overall"], " ".join(k+"="+str(v["status"]) for k,v in s.items())); sys.
 testbed_id() { docker exec "$TESTBED" sh -c 'cut -d" " -f1 /var/ossec/etc/client.keys | head -1' 2>/dev/null; }
 recreate() { $DC up -d --no-deps --force-recreate backend n8n; wait_healthy; }
 status() {
-  for k in N8N_DRY_RUN SOAR_LIVE_ENABLED SOAR_LIVE_ACTIONS SOAR_ALLOWED_AGENTS SOAR_MANAGER_IPS; do
+  for k in VIGIL_CLOUD_EGRESS_MODE FRONTEND_BIND_IP N8N_BIND_IP N8N_DRY_RUN SOAR_LIVE_ENABLED SOAR_LIVE_ACTIONS SOAR_ALLOWED_AGENTS SOAR_MANAGER_IPS; do
     printf '%s=%s\n' "$k" "$(env_get "$k" || true)"
   done
 }
