@@ -1,16 +1,33 @@
 from __future__ import annotations
 
+import os
+
 from vigil.llm.adapter import OpenAICompatibleAdapter
 from vigil.llm.credentials import CredentialStore
 from vigil.llm.model_catalog import ModelCatalog, ModelCatalogError
+from vigil.llm.privacy_gate import enforce_cloud_egress
 from vigil.llm.provider_registry import get_provider
 
 
 class ModelManager:
-    def __init__(self, store, cache_dir) -> None:
+    def __init__(self, store, cache_dir, settings=None) -> None:
         self.store = store
+        self.settings = settings
         self.credentials = CredentialStore(cache_dir.parent / "provider-credentials.json")
         self.catalog = ModelCatalog(cache_dir)
+
+    def _egress_mode(self) -> str:
+        if self.settings is not None:
+            return self.settings.cloud_egress_mode
+        return os.getenv("VIGIL_CLOUD_EGRESS_MODE", "disabled").strip().lower()
+
+    def _connector_mode(self) -> str:
+        if self.settings is not None:
+            return self.settings.connector_mode
+        return os.getenv("VIGIL_CONNECTOR_MODE", "wazuh").strip().lower()
+
+    def _fixture_dir(self):
+        return self.settings.fixture_dir if self.settings is not None else None
 
     def assignment(self, agent_id: str) -> tuple[str, str]:
         return self.store.get_assignment(agent_id)
@@ -46,23 +63,42 @@ class ModelManager:
         self.credentials.set(provider_id, value)
         return models, stale
 
-    def adapter_for(self, agent_id: str):
+    def adapter_for(self, agent_id: str, *, alert=None):
         provider_id, model_id = self.assignment(agent_id)
         if provider_id == "offline":
             return None
+        enforce_cloud_egress(
+            self._egress_mode(),
+            alert=alert,
+            fixture_dir=self._fixture_dir(),
+            connector_mode=self._connector_mode(),
+            is_probe=False,
+        )
         key = self.credentials.get(provider_id)
         if not key:
             raise RuntimeError(f"missing API key for assigned provider {provider_id}")
-        return OpenAICompatibleAdapter(get_provider(provider_id), model_id, key)
+        return OpenAICompatibleAdapter(get_provider(provider_id), model_id, key, egress_authorized=True)
 
     async def probe_tool_capability(self, agent_id: str, *, transport=None) -> str:
         provider_id, model_id = self.assignment(agent_id)
         if provider_id == "offline":
             return "not_applicable"
+        enforce_cloud_egress(
+            self._egress_mode(),
+            fixture_dir=self._fixture_dir(),
+            connector_mode=self._connector_mode(),
+            is_probe=True,
+        )
         key = self.credentials.get(provider_id)
         if not key:
             raise RuntimeError(f"missing API key for assigned provider {provider_id}")
-        adapter = OpenAICompatibleAdapter(get_provider(provider_id), model_id, key, transport=transport)
+        adapter = OpenAICompatibleAdapter(
+            get_provider(provider_id),
+            model_id,
+            key,
+            transport=transport,
+            egress_authorized=True,
+        )
         probe_tool = {
             "type": "function",
             "function": {

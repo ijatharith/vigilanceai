@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
@@ -67,7 +67,7 @@ def dashboard_stats(db: Session = Depends(get_db)):
     critical_alerts = db.query(Alert).filter(Alert.severity >= 12).count()
     high_alerts = db.query(Alert).filter(Alert.severity >= 10, Alert.severity < 12).count()
     medium_alerts = db.query(Alert).filter(Alert.severity >= 7, Alert.severity < 10).count()
-    low_alerts = db.query(Alert).filter(Alert.severity < 7).count()
+    low_alerts = db.query(Alert).filter(or_(Alert.severity < 7, Alert.severity.is_(None))).count()
 
     latest = db.query(func.max(Alert.timestamp)).scalar()
 

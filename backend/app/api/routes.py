@@ -77,6 +77,15 @@ async def sync_alerts(
     }
 
 
+def _extract_username(data: dict) -> str | None:
+    win = data.get("win") if isinstance(data.get("win"), dict) else {}
+    eventdata = win.get("eventdata") if isinstance(win.get("eventdata"), dict) else {}
+    for candidate in (data.get("dstuser"), data.get("srcuser"), eventdata.get("targetUserName")):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return None
+
+
 def _serialize(alert: Alert, *, full: bool) -> dict:
     event = alert.full_event or {}
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
@@ -92,6 +101,7 @@ def _serialize(alert: Alert, *, full: bool) -> dict:
         "agent_name": alert.agent_name,
         "agent_ip": agent.get("ip"),
         "source_ip": data.get("srcip"),
+        "username": _extract_username(data),
         "rule_groups": rule.get("groups") or [],
         "mitre": rule.get("mitre") or None,
         "stored_at": alert.created_at.isoformat() if alert.created_at else None,
@@ -113,15 +123,18 @@ def list_stored_alerts(
 ):
     """Alerts already synced into PostgreSQL, newest first."""
     query = db.query(Alert)
-    if q:
-        like = f"%{q}%"
+    q_clean = q.strip() if q else ""
+    if q_clean:
+        like = f"%{q_clean}%"
         query = query.filter(or_(
             Alert.rule_description.ilike(like),
             Alert.rule_id.ilike(like),
             Alert.agent_name.ilike(like),
             Alert.alert_id.ilike(like),
         ))
-    if severity:
+    if severity == "low":
+        query = query.filter(or_(Alert.severity < 7, Alert.severity.is_(None)))
+    elif severity:
         low, high = SEVERITY_RANGES[severity]
         query = query.filter(Alert.severity >= low, Alert.severity <= high)
     if agent_id:

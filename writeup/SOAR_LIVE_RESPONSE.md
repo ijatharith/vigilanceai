@@ -10,14 +10,14 @@ Design: `docs/superpowers/specs/2026-12-06-soar-live-response-design.md`.
 Analyst creates request (SOAR page) -> backend policy check -> pending_approval
 Analyst approves -> backend re-checks policy -> n8n webhook (202)
 n8n re-checks policy
-  dry-run: records the exact Wazuh call it would make        -> "Simulated"
-  live:    Wazuh API PUT /active-response -> script on agent -> "Delivered to agent"
+  dry-run: records the exact Wazuh call it would make        -> "Dry run completed"
+  live:    Wazuh API PUT /active-response -> script on agent -> "Accepted by Wazuh — endpoint execution not verified"
   error:   any failed step                                    -> "Failed: <reason>"
 ```
 
 AI agents cannot create, approve or dispatch requests.
 
-"Delivered to agent" means Wazuh handed the command to the agent. It does not prove the agent finished the action. The script writes one JSON line per run to the agent's `active-responses.log`, which Wazuh ships to the manager. Check that line, or the endpoint itself, for the outcome.
+"Accepted by Wazuh — endpoint execution not verified" (including for undo actions) means Wazuh accepted the command for delivery to the agent. It does not prove the agent finished or reversed the action. The script writes one JSON line per run to the agent's `active-responses.log`, which Wazuh ships to the manager. Check that line, or the endpoint itself, for the outcome.
 
 ## Actions
 

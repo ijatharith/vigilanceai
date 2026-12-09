@@ -76,6 +76,7 @@ export interface StoredAlert {
   agent_name: string | null;
   agent_ip: string | null;
   source_ip: string | null;
+  username?: string | null;
   rule_groups: string[];
   mitre: { id?: string[]; tactic?: string[]; technique?: string[] } | null;
   stored_at: string | null;

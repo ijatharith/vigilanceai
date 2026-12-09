@@ -83,7 +83,7 @@ def build_registry(
 ) -> AgentRegistry:
     settings = settings or get_settings()
     store = store or VigilStore(settings.database_url)
-    manager = ModelManager(store, settings.config_dir / "catalogs")
+    manager = ModelManager(store, settings.config_dir / "catalogs", settings=settings)
     intel_key = os.getenv("VIGIL_VIRUSTOTAL_API_KEY")
     deps = AgentDependencies(
         runtime=AgentRuntime(

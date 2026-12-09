@@ -124,3 +124,112 @@ def test_malformed_stdin_logs_error(tmp_path):
 def test_unknown_name_refused(tmp_path):
     code, entry = run(tmp_path, "vigilance-other", Runner(), op="apply", request_id="resp-0123456789ab")
     assert entry["result"] == "refused"
+
+
+def test_isolate_apply_fails_when_iptables_command_fails(tmp_path):
+    class FailingApplyRunner(Runner):
+        def __call__(self, cmd):
+            self.calls.append(cmd)
+            if "-A" in cmd and "DROP" in cmd:
+                return 1
+            return 0 if "-C" not in cmd else 1
+
+    code, entry = run(
+        tmp_path,
+        "vigilance-isolate",
+        FailingApplyRunner(),
+        op="apply",
+        request_id="resp-0123456789ab",
+        allow_ips=["192.168.0.12"],
+    )
+    assert code == 1
+    assert entry["result"] == "error"
+    assert "RuntimeError" in entry["detail"]
+
+
+def test_isolate_apply_succeeds_when_chain_already_exists(tmp_path):
+    class ExistingChainRunner(Runner):
+        def __call__(self, cmd):
+            self.calls.append(cmd)
+            if "-N" in cmd:
+                return 1  # iptables exits non-zero when chain already exists
+            if "-C" in cmd:
+                return 1
+            return 0
+
+    code, entry = run(
+        tmp_path,
+        "vigilance-isolate",
+        ExistingChainRunner(),
+        op="apply",
+        request_id="resp-0123456789ab",
+        allow_ips=["192.168.0.12"],
+    )
+    assert code == 0 and entry["result"] == "ok"
+
+
+def test_isolate_undo_is_idempotent_when_chain_absent(tmp_path):
+    class MissingChainRunner(Runner):
+        def __call__(self, cmd):
+            self.calls.append(cmd)
+            if "-S" in cmd and ar.ISOLATE_CHAIN in cmd:
+                return 1  # chain already absent
+            return 0
+
+    r = MissingChainRunner()
+    code, entry = run(tmp_path, "vigilance-isolate", r, op="undo", request_id="resp-0123456789ab")
+    assert code == 0 and entry["result"] == "ok"
+    assert not any("-F" in c or "-X" in c for c in r.calls)
+
+
+def test_isolate_undo_propagates_iptables_failure(tmp_path):
+    class FailingUndoRunner(Runner):
+        def __call__(self, cmd):
+            self.calls.append(cmd)
+            if "-X" in cmd:
+                return 1
+            return 0 if "-C" not in cmd else 1
+
+    code, entry = run(
+        tmp_path,
+        "vigilance-isolate",
+        FailingUndoRunner(),
+        op="undo",
+        request_id="resp-0123456789ab",
+    )
+    assert code == 1
+    assert entry["result"] == "error"
+    assert "RuntimeError" in entry["detail"]
+
+
+def test_block_special_and_mapped_ips_refused(tmp_path):
+    for bad_ip in ("0.0.0.0", "0.0.0.1", "224.0.0.1", "240.0.0.1", "255.255.255.255", "::ffff:192.168.0.12", "::ffff:240.0.0.1", "fe80::1"):
+        r = Runner()
+        code, entry = run(tmp_path, "vigilance-block-ip", r, op="apply", request_id="resp-0123456789ab", srcip=bad_ip)
+        assert code == 3 and entry["result"] == "refused"
+        assert r.calls == []
+
+
+def test_block_apply_fails_when_hook_fails(tmp_path):
+    class FailingHookRunner(Runner):
+        def __call__(self, cmd):
+            self.calls.append(cmd)
+            if "-I" in cmd and "INPUT" in cmd:
+                return 1
+            return 0 if "-C" not in cmd else 1
+
+    code, entry = run(tmp_path, "vigilance-block-ip", FailingHookRunner(), op="apply", request_id="resp-0123456789ab", srcip="203.0.113.7")
+    assert code == 1 and entry["result"] == "error"
+
+
+def test_forensics_undo_and_invalid_op_and_bad_user_refused(tmp_path):
+    code, entry = run(tmp_path, "vigilance-forensics", Runner(), op="undo", request_id="resp-0123456789ab")
+    assert code == 3 and entry["result"] == "refused"
+
+    code2, entry2 = run(tmp_path, "vigilance-block-ip", Runner(), op="drop", request_id="resp-0123456789ab", srcip="203.0.113.7")
+    assert code2 == 3 and entry2["result"] == "refused"
+
+    code3, entry3 = run(tmp_path, "vigilance-user", Runner(), op="apply", request_id="resp-0123456789ab", user="bad;user")
+    assert code3 == 3 and entry3["result"] == "refused"
+
+

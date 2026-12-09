@@ -61,13 +61,11 @@ function ModelAssignmentCard({ agent, providers, onSaved }: { agent: AgentInfo; 
   };
 
   useEffect(() => {
-    setProvider(agent.provider || "offline");
-    setModel(agent.model_id || "");
     setCredentialReady(
-      (agent.provider || "offline") === "offline" ||
-        !!allProviders.find((item) => item.provider_id === (agent.provider || "offline"))?.configured,
+      provider === "offline" ||
+        !![providers.offline, ...providers.providers].find((item) => item.provider_id === provider)?.configured,
     );
-  }, [agent.provider, agent.model_id, providers]);
+  }, [provider, providers]);
 
   useEffect(() => {
     const models = catalog.data?.models ?? [];

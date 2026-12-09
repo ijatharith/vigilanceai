@@ -23,6 +23,7 @@ class Settings(BaseModel):
         )
     )
     connector_mode: str = Field(default_factory=lambda: os.getenv("VIGIL_CONNECTOR_MODE", "mock"))
+    cloud_egress_mode: str = Field(default_factory=lambda: os.getenv("VIGIL_CLOUD_EGRESS_MODE", "disabled").strip().lower())
     api_token: str | None = Field(default_factory=lambda: os.getenv("VIGIL_API_TOKEN"))
     max_tool_calls: int = 6
     max_rounds: int = 6

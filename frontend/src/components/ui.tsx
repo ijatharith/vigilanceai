@@ -403,20 +403,24 @@ export function Tabs<T extends string>({ value, onChange, tabs }: { value: T; on
 export function Drawer({ open, onClose, title, subtitle, children, footer }: { open: boolean; onClose: () => void; title: ReactNode; subtitle?: ReactNode; children: ReactNode; footer?: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     if (!open) return;
     const prev = document.activeElement as HTMLElement | null;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     ref.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCloseRef.current();
+    };
     window.addEventListener("keydown", onKey);
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKey);
       prev?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
@@ -442,6 +446,7 @@ export function ConfirmDialog({
   children,
   confirmLabel = "Delete",
   busy = false,
+  confirmDisabled = false,
   onCancel,
   onConfirm,
 }: {
@@ -450,25 +455,32 @@ export function ConfirmDialog({
   children: ReactNode;
   confirmLabel?: string;
   busy?: boolean;
+  confirmDisabled?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
+  const onCancelRef = useRef(onCancel);
+  const busyRef = useRef(busy);
+  onCancelRef.current = onCancel;
+  busyRef.current = busy;
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     ref.current?.focus();
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && !busy && onCancel();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busyRef.current) onCancelRef.current();
+    };
     window.addEventListener("keydown", onKey);
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKey);
       previous?.focus?.();
     };
-  }, [open, busy, onCancel]);
+  }, [open]);
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -478,7 +490,7 @@ export function ConfirmDialog({
         <div className="mt-2 text-[13px] leading-relaxed text-muted">{children}</div>
         <div className="mt-5 flex justify-end gap-2">
           <Button disabled={busy} onClick={onCancel}>Cancel</Button>
-          <Button variant="danger" loading={busy} disabled={busy} onClick={onConfirm} icon={<Icon.Trash size={15} />}>{confirmLabel}</Button>
+          <Button variant="danger" loading={busy} disabled={busy || confirmDisabled} onClick={onConfirm} icon={<Icon.Trash size={15} />}>{confirmLabel}</Button>
         </div>
       </div>
     </div>

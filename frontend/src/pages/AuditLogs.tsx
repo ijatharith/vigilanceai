@@ -51,6 +51,12 @@ export default function AuditLogs() {
 
   const logs = useApi<AuditEvent[]>(`/audit-logs${qs({ action, result, limit: PAGE, offset })}`, { interval: 30_000 });
   const actions = (logs.meta.actions as string[] | undefined) ?? [];
+  const total = Number(logs.meta.total ?? 0);
+  useEffect(() => {
+    if (logs.settled && logs.data?.length === 0 && offset > 0 && total > 0) {
+      setOffset(Math.floor((total - 1) / PAGE) * PAGE);
+    }
+  }, [logs.settled, logs.data, offset, total]);
 
   return (
     <>
@@ -130,6 +136,16 @@ export default function AuditLogs() {
             </Table>
             <Pagination offset={offset} limit={PAGE} total={Number(logs.meta.total ?? 0)} onChange={setOffset} />
           </>
+        ) : action || result ? (
+          <EmptyState
+            title="No audit records match these filters"
+            icon={<Icon.Log size={22} />}
+            action={
+              <Button size="sm" onClick={() => { setAction(""); setResult(""); }}>
+                Clear filters
+              </Button>
+            }
+          />
         ) : (
           <EmptyState title="No audit records" icon={<Icon.Log size={22} />}>
             Records appear when alerts are synced, investigations are started or findings are reviewed.

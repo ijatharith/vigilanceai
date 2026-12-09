@@ -12,5 +12,9 @@ def health():
 def ready(request: Request):
     registry = request.app.state.registry
     registry.dependencies.store.list_cases(limit=1)
-    return {"status": "ready", "connector_mode": registry.dependencies.connector.mode}
+    return {
+        "status": "ready",
+        "connector_mode": registry.dependencies.connector.mode,
+        "cloud_egress_mode": registry.dependencies.settings.cloud_egress_mode,
+    }
 
