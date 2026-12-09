@@ -86,7 +86,23 @@ function LifecyclePanel({ caseRow, onDone }: { caseRow: CaseRow; onDone: () => v
         <Select label="Disposition" value={disposition} onChange={setDisposition} options={(["true_positive", "false_positive", "benign_expected", "duplicate", "inconclusive"] as Disposition[]).map((value) => ({ value, label: humanize(value) }))} />
         <label className="flex flex-col gap-1 text-xs text-muted">Resolution summary<textarea value={summary} onChange={(event) => setSummary(event.target.value)} maxLength={2000} rows={4} className="rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg" placeholder="What happened, what was checked, and why the case can be resolved" /></label>
       </>}
-      <Button size="sm" variant="primary" loading={busy} disabled={busy || (status === current && assignedTo === (caseRow.assigned_to ?? "")) || (status === "resolved" && summary.trim().length === 0)} onClick={save}>Save case status</Button>
+      <Button
+        size="sm"
+        variant="primary"
+        loading={busy}
+        disabled={
+          busy ||
+          (status === current &&
+            assignedTo.trim() === (caseRow.assigned_to ?? "") &&
+            (status !== "resolved" ||
+              (disposition === (caseRow.disposition ?? "inconclusive") &&
+                summary.trim() === (caseRow.resolution_summary ?? "")))) ||
+          (status === "resolved" && summary.trim().length === 0)
+        }
+        onClick={save}
+      >
+        Save case status
+      </Button>
       {caseRow.resolution_summary && <p className="m-0 rounded-lg border border-line bg-bg/40 p-3 text-[13px]"><span className="font-medium">Resolution:</span> {caseRow.resolution_summary}</p>}
     </Panel>
   );
@@ -96,6 +112,10 @@ function ReviewPanel({ caseRow, onDone }: { caseRow: CaseRow; onDone: () => void
   const { notify, reloadStats } = useApp();
   const [note, setNote] = useState(caseRow.review_note ?? "");
   const [busy, setBusy] = useState<ReviewDecision | null>(null);
+
+  useEffect(() => {
+    setNote(caseRow.review_note ?? "");
+  }, [caseRow.case_id, caseRow.review_note]);
 
   const submit = async (decision: ReviewDecision) => {
     setBusy(decision);
@@ -199,6 +219,12 @@ export default function IncidentDetail() {
   const s = status.data;
 
   useEffect(() => {
+    setSpecTab("");
+    setConfirmDelete(false);
+    if (!window.location.hash) setEvidenceOpen(false);
+  }, [caseId]);
+
+  useEffect(() => {
     const syncHash = () => {
       const id = window.location.hash.replace(/^#/, "");
       if (!id) return;
@@ -218,7 +244,7 @@ export default function IncidentDetail() {
     );
 
   const specialists = r?.specialist_results ?? [];
-  const activeSpec = specTab || specialists[0]?.agent_id || "";
+  const activeSpec = specialists.some((sp) => sp.agent_id === specTab) ? specTab : specialists[0]?.agent_id || "";
   const summaryView = r ? buildReportSummary(r, caseRow) : null;
   const models = Array.from(new Set((s?.agent_runs ?? []).map((a) => `${a.model_provider} · ${a.model_id}`)));
 
@@ -304,7 +330,11 @@ export default function IncidentDetail() {
 
         {/* Centre: summary, evidence and timeline */}
         <div className="flex min-w-0 flex-col gap-5">
-          {reportMissing ? (
+          {status.error && !r ? (
+            <Panel title="Report">
+              <EmptyState title="Report unavailable">Could not load investigation status from the AI service.</EmptyState>
+            </Panel>
+          ) : reportMissing ? (
             <ErrorState error={new ApiError("REPORT_UNAVAILABLE", "The investigation ended without a report.", 409)} title="Investigation failed" />
           ) : report.error ? (
             <ErrorState error={report.error} onRetry={report.reload} />
@@ -362,7 +392,9 @@ export default function IncidentDetail() {
         {/* Right: Evidence found & Recommended next steps */}
         <div className="flex min-w-0 flex-col gap-5">
           <Panel title={<span className="flex items-center gap-2"><Icon.Sparkle size={15} className="text-accent" /> Evidence &amp; next steps</span>} aside={<Badge tone="info">Not verified fact</Badge>}>
-            {!r || !summaryView ? (
+            {status.error && !r ? (
+              <EmptyState title="Evidence unavailable">Evidence and next steps appear once the case loads.</EmptyState>
+            ) : !r || !summaryView ? (
               <LoadingRows rows={4} />
             ) : (
               <div className="flex flex-col gap-5">

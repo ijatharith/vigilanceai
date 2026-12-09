@@ -21,12 +21,23 @@ import {
   rowButtonClass,
   tdClass,
 } from "../components/ui";
+import type { ApiError } from "../lib/api";
 import { useApp } from "../lib/appContext";
 import { formatDateTime, formatRelative } from "../lib/format";
 import type { CaseRow, DashboardStats, StoredAlert, WazuhAgentsResponse } from "../lib/types";
 import { useApi } from "../lib/useApi";
 
-function AiBriefing({ cases }: { cases: CaseRow[] | undefined }) {
+function AiBriefing({
+  cases,
+  settled,
+  error,
+  onRetry,
+}: {
+  cases: CaseRow[] | undefined;
+  settled: boolean;
+  error: ApiError | null;
+  onRetry: () => void;
+}) {
   const latest = cases?.find((c) => c.status === "completed" || c.status === "partial") ?? null;
   const { report } = useInvestigation(latest?.case_id ?? null);
   const r = report.data;
@@ -40,7 +51,11 @@ function AiBriefing({ cases }: { cases: CaseRow[] | undefined }) {
       }
       aside={<SourceTag kind="live">AI-generated</SourceTag>}
     >
-      {!latest ? (
+      {error ? (
+        <ErrorState error={error} title="AI briefing unavailable" onRetry={onRetry} />
+      ) : !settled ? (
+        <LoadingRows rows={3} />
+      ) : !latest ? (
         <EmptyState title="No completed investigation yet" icon={<Icon.Bot size={22} />} action={<Link to="/ai-analyst" className="text-[13px] text-accent">Start one in AI Analyst →</Link>}>
           The briefing summarises the most recent VIGIL investigation. It is never generated without one.
         </EmptyState>
@@ -186,7 +201,18 @@ export default function Overview() {
           ) : recent.data?.length ? (
             <Table head={["Time", "Severity", "Rule", "Endpoint"]} minWidth="min-w-140">
               {recent.data.map((a) => (
-                <tr key={a.alert_id} className={rowButtonClass} onClick={() => navigate(`/alerts?alert=${encodeURIComponent(a.alert_id)}`)}>
+                <tr
+                  key={a.alert_id}
+                  tabIndex={0}
+                  className={rowButtonClass}
+                  onClick={() => navigate(`/alerts?alert=${encodeURIComponent(a.alert_id)}`)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      navigate(`/alerts?alert=${encodeURIComponent(a.alert_id)}`);
+                    }
+                  }}
+                >
                   <td className={`${tdClass} whitespace-nowrap text-muted`}>{formatDateTime(a.timestamp)}</td>
                   <td className={tdClass}>
                     <SeverityBadge level={a.level} />
@@ -204,7 +230,7 @@ export default function Overview() {
         </Panel>
 
         <div className="flex flex-col gap-5 xl:col-span-5">
-          <AiBriefing cases={cases.data} />
+          <AiBriefing cases={cases.data} settled={cases.settled} error={cases.error} onRetry={cases.reload} />
         </div>
       </div>
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { Icon } from "../components/icons";
 import { CaseLink } from "../components/investigation";
@@ -77,6 +77,9 @@ function StoredAlertDrawer({
   const { notify, reloadStats } = useApp();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  useEffect(() => {
+    setConfirmDelete(false);
+  }, [alertId]);
   const a = detail.data;
   const info = a ? presentAlert(a) : null;
   const existing = alertId ? cases.get(alertId) : undefined;
@@ -284,17 +287,18 @@ export default function Alerts() {
   const [liveSel, setLiveSel] = useState<LiveAlert | null>(null);
   const selected = params.get("alert");
 
-  // Keep URL query filters in sync when navigating from Overview, Endpoints, or Global Search.
+  // Keep URL query filters in sync when navigating from Overview, Endpoints, Sidebar, or Global Search,
+  // without clobbering local filter edits when opening/closing an alert drawer (?alert=...).
+  const urlFilterKey = `${params.get("q") ?? ""}\0${params.get("severity") ?? ""}\0${params.get("agent_id") ?? ""}\0${params.get("rule_id") ?? ""}`;
+  const prevUrlFilterKey = useRef(urlFilterKey);
   useEffect(() => {
-    const term = params.get("q");
-    const sev = params.get("severity");
-    const ag = params.get("agent_id");
-    const rule = params.get("rule_id");
-    if (term !== null) setQ(term);
-    if (sev !== null) setSeverity(validSev(sev));
-    if (ag !== null) setAgentId(ag);
-    if (rule !== null) setRuleId(rule);
-  }, [params]);
+    if (prevUrlFilterKey.current === urlFilterKey) return;
+    prevUrlFilterKey.current = urlFilterKey;
+    setQ(params.get("q") ?? "");
+    setSeverity(validSev(params.get("severity")));
+    setAgentId(params.get("agent_id") ?? "");
+    setRuleId(params.get("rule_id") ?? "");
+  }, [params, urlFilterKey]);
 
   const [debouncedQ, setDebouncedQ] = useState(q);
   useEffect(() => {
@@ -342,7 +346,22 @@ export default function Alerts() {
   };
 
   const total = Number(stored.meta.total ?? 0);
+  useEffect(() => {
+    if (stored.settled && stored.data?.length === 0 && offset > 0 && total > 0) {
+      setOffset(Math.floor((total - 1) / PAGE) * PAGE);
+    }
+  }, [stored.settled, stored.data, offset, total]);
   const filtersActive = !!(debouncedQ || severity || agentId || ruleId || category !== "all");
+  const endpointOptions = useMemo(() => {
+    const fromStats = (stats.data?.alerts_by_agent ?? []).map((a) => ({
+      value: a.agent_id ?? "",
+      label: `${a.agent_name ?? a.agent_id} (${a.count})`,
+    }));
+    if (agentId && !fromStats.some((o) => o.value === agentId)) {
+      fromStats.unshift({ value: agentId, label: `${agentId} (0)` });
+    }
+    return [{ value: "", label: "All endpoints" }, ...fromStats];
+  }, [stats.data, agentId]);
 
   const storedPresented = useMemo(
     () => (stored.data ?? []).map((a) => ({ alert: a, info: presentAlert(a) })),
@@ -463,7 +482,7 @@ export default function Alerts() {
               label="Endpoint"
               value={agentId}
               onChange={setAgentId}
-              options={[{ value: "", label: "All endpoints" }, ...(stats.data?.alerts_by_agent ?? []).map((a) => ({ value: a.agent_id ?? "", label: `${a.agent_name ?? a.agent_id} (${a.count})` }))]}
+              options={endpointOptions}
             />
             <TextInput label="Rule ID" placeholder="e.g. 5402" value={ruleId} onChange={(e) => setRuleId(e.target.value.trim())} />
             <div className="flex items-end">

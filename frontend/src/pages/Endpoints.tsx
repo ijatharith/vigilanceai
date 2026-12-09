@@ -80,7 +80,18 @@ export default function Endpoints() {
         ) : shown.length ? (
           <Table head={["Agent ID", "Hostname", "IP", "Operating system", "Agent version", "Status", "Last activity", "Stored alerts"]} minWidth="min-w-230">
             {shown.map((a) => (
-              <tr key={a.id} className={rowButtonClass} tabIndex={0} onClick={() => setSel(a)} onKeyDown={(e) => e.key === "Enter" && setSel(a)}>
+              <tr
+                key={a.id}
+                className={rowButtonClass}
+                tabIndex={0}
+                onClick={() => setSel(a)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setSel(a);
+                  }
+                }}
+              >
                 <td className={tdClass}>
                   <Mono>{a.id}</Mono>
                   {a.id === "000" && <span className="ml-1.5 text-[11px] text-subtle">manager</span>}
@@ -119,8 +130,8 @@ export default function Endpoints() {
             </div>
             <KeyValue
               items={[
-                ["IP", <Mono>{sel.ip}</Mono>],
-                ["Registered IP", <Mono>{sel.registerIP}</Mono>],
+                ["IP", sel.ip ? <Mono>{sel.ip}</Mono> : "—"],
+                ["Registered IP", sel.registerIP ? <Mono>{sel.registerIP}</Mono> : "—"],
                 ["OS", `${sel.os?.name ?? "—"} ${sel.os?.version ?? ""}`],
                 ["Platform", `${sel.os?.platform ?? "—"} · ${sel.os?.arch ?? ""}`],
                 ["Agent version", sel.version],
