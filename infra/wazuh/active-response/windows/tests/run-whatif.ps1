@@ -33,6 +33,10 @@ Test-Action 'user protected' 'user' @{ op = 'apply'; request_id = $id; user = 'A
 Test-Action 'user domain form protected' 'user' @{ op = 'apply'; request_id = $id; user = 'LAB\izzat' } @() 'refused'
 Test-Action 'forensics' 'forensics' @{ op = 'apply'; request_id = $id } @('vigilance-forensics\resp-0123456789ab')
 Test-Action 'forensics bad id' 'forensics' @{ op = 'apply'; request_id = '..\..\x' } @() 'refused'
+Test-Action 'forensics undo refused' 'forensics' @{ op = 'undo'; request_id = $id } @() 'refused'
+Test-Action 'block this-net refused' 'block-ip' @{ op = 'apply'; request_id = $id; srcip = '0.0.0.1' } @() 'refused'
+Test-Action 'block broadcast refused' 'block-ip' @{ op = 'apply'; request_id = $id; srcip = '255.255.255.255' } @() 'refused'
+Test-Action 'user bad chars refused' 'user' @{ op = 'apply'; request_id = $id; user = 'bad;user' } @() 'refused'
 
 Remove-Item -Recurse -Force $tmp
 if ($failures) { Write-Host "$failures FAILED"; exit 1 }

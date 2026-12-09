@@ -40,7 +40,7 @@ if (mode === 'live') {
 }
 
 const ipv4 = (s) => { const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s); return m && m.slice(1).every((x) => +x <= 255) ? m.slice(1).reduce((a, x) => (a * 256) + +x, 0) : null; };
-const inCidr = (ip, cidr) => { const [base, bits] = cidr.split('/'); const b = ipv4(base); if (b === null) return false; const size = 2 ** (32 - +bits); return Math.floor(ip / size) === Math.floor(b / size); };
+const inCidr = (ip, cidr) => { const [base, bits = '32'] = cidr.split('/'); const b = ipv4(base); const p = +bits; if (b === null || !Number.isInteger(p) || p < 0 || p > 32) return false; const size = 2 ** (32 - p); return Math.floor(ip / size) === Math.floor(b / size); };
 
 const mapping = ACTIONS[input.action_type];
 const vigilance = { request_id: input.request_id };
@@ -56,7 +56,7 @@ if (mapping) {
     if (n !== null) {
       const protectedNets = [...csv($env.SOAR_PROTECTED_IPS || '192.168.0.0/24,100.64.0.0/10'), '127.0.0.0/8', '169.254.0.0/16', '224.0.0.0/3', '0.0.0.0/8'];
       if (protectedNets.some((c) => inCidr(n, c))) throw new Error(`${target} is a protected address`);
-    } else if (!/^[0-9a-f:]+$/i.test(target) || target === '::1' || target === '::') {
+    } else if (!/^[0-9a-f:]+$/i.test(target) || target === '::1' || target === '::' || /^(fe[89ab][0-9a-f]|ff[0-9a-f]{2}):/i.test(target) || /^(0+:){7}0*[01]$/i.test(target)) {
       throw new Error('invalid or protected IP address');
     }
     vigilance.srcip = target;

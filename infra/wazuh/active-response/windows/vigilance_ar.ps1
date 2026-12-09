@@ -59,7 +59,7 @@ function Get-CheckedIp([string]$value) {
     if ([System.Net.IPAddress]::IsLoopback($ip) -or $ip.IsIPv6LinkLocal -or $ip.IsIPv6Multicast -or
         $ip.Equals([System.Net.IPAddress]::Any) -or $ip.Equals([System.Net.IPAddress]::IPv6Any)) { throw [Refused]::new('protected ip') }
     $bytes = $ip.GetAddressBytes()
-    if ($ip.AddressFamily -eq 'InterNetwork' -and ($bytes[0] -ge 224 -or ($bytes[0] -eq 169 -and $bytes[1] -eq 254))) { throw [Refused]::new('protected ip') }
+    if ($ip.AddressFamily -eq 'InterNetwork' -and ($bytes[0] -ge 224 -or $bytes[0] -eq 0 -or ($bytes[0] -eq 169 -and $bytes[1] -eq 254))) { throw [Refused]::new('protected ip') }
     foreach ($cidr in $ProtectedNets) { if (Test-InNetwork $ip $cidr) { throw [Refused]::new('protected ip') } }
     return $ip.ToString()
 }

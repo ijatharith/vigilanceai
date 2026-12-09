@@ -54,6 +54,10 @@ class CreateResponseRequest(BaseModel):
         self.reason = self.reason.strip()
         if len(self.reason) < 10:
             raise ValueError("reason must contain at least 10 non-whitespace characters")
+        if self.idempotency_key is not None:
+            self.idempotency_key = self.idempotency_key.strip()
+            if len(self.idempotency_key) < 8:
+                raise ValueError("idempotency_key must contain at least 8 non-whitespace characters")
         return self
 
 
@@ -148,6 +152,7 @@ async def _dispatch(row: ResponseRequest, db: Session) -> None:
     if not settings.N8N_WEBHOOK_URL or not settings.N8N_WEBHOOK_TOKEN:
         row.result = {"error": "n8n webhook is not configured"}
         db.commit()
+        record_audit(db, "response.dispatch", resource=row.request_id, result="failure", context={"error_type": "NotConfigured"})
         return
     script, op = SCRIPT_FOR.get(row.action_type, (None, None))
     # Mark dispatched before calling n8n so synchronous (lastNode) callbacks pass
@@ -217,24 +222,24 @@ def list_requests(
     return {"success": True, "data": [_serialize(row, db) for row in rows], "meta": {"count": len(rows), "dry_run_default": settings.N8N_DRY_RUN, "execution_mode": _mode()}}
 
 
+def _idempotency_key(
+    body: CreateResponseRequest, case_id: str, agent_id: str | None, target: str
+) -> str:
+    material = body.idempotency_key or f"{case_id}|{body.action_type}|{agent_id}|{target}|{body.parent_request_id}|{body.reason}"
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
 @router.post("/requests", status_code=201)
 def create_request(body: CreateResponseRequest, db: Session = Depends(get_db)):
     mode = _mode()
     live = mode == "live"
     case_id, target, agent_id = body.case_id, body.target, body.agent_id
+    parent: ResponseRequest | None = None
     if body.action_type in UNDO_OF:
         if not body.parent_request_id:
             return api_error("PARENT_REQUIRED", "An undo must reference the request it reverses.", 422)
         parent = db.query(ResponseRequest).filter(ResponseRequest.request_id == body.parent_request_id).first()
-        done = "live" if live else "dry_run"
-        expected_status = "succeeded" if live else "dry_run_completed"
-        if (
-            parent is None
-            or UNDO_OF[body.action_type] != parent.action_type
-            or parent.status != expected_status
-            or (parent.execution_mode or "dry_run") != done
-            or _undo_child(db, parent.request_id) is not None
-        ):
+        if parent is None or UNDO_OF[body.action_type] != parent.action_type:
             return api_error("UNDO_NOT_ALLOWED", "Only a completed request of the matching type, in the current mode and not already undone, can be undone.", 409)
         case_id, target, agent_id = parent.case_id, parent.target, parent.agent_id
     elif body.parent_request_id:
@@ -244,13 +249,26 @@ def create_request(body: CreateResponseRequest, db: Session = Depends(get_db)):
     case = db.query(InvestigationCase).filter(InvestigationCase.case_id == case_id).first()
     if case is None:
         return api_error("CASE_NOT_FOUND", "Create the response request from an existing Vigilance case.", 404)
+    if parent is not None:
+        existing = db.query(ResponseRequest).filter(
+            ResponseRequest.idempotency_key == _idempotency_key(body, case_id, agent_id, target)
+        ).first()
+        if existing:
+            return {"success": True, "data": _serialize(existing, db), "meta": {"created": False}}
+        done = "live" if live else "dry_run"
+        expected_status = "succeeded" if live else "dry_run_completed"
+        if (
+            parent.status != expected_status
+            or (parent.execution_mode or "dry_run") != done
+            or _undo_child(db, parent.request_id) is not None
+        ):
+            return api_error("UNDO_NOT_ALLOWED", "Only a completed request of the matching type, in the current mode and not already undone, can be undone.", 409)
     try:
         target, agent_id = _check_target(body.action_type, target, agent_id, live)
     except PolicyError as exc:
         record_audit(db, "response.request", resource=case_id, result="failure", context={"action_type": body.action_type, "policy": exc.code})
         return api_error(exc.code, exc.message, 422)
-    material = body.idempotency_key or f"{case_id}|{body.action_type}|{agent_id}|{target}|{body.parent_request_id}|{body.reason}"
-    key = hashlib.sha256(material.encode("utf-8")).hexdigest()
+    key = _idempotency_key(body, case_id, agent_id, target)
     existing = db.query(ResponseRequest).filter(ResponseRequest.idempotency_key == key).first()
     if existing:
         return {"success": True, "data": _serialize(existing, db), "meta": {"created": False}}
@@ -338,6 +356,9 @@ def n8n_callback(body: CallbackRequest, request: Request, db: Session = Depends(
         return {"success": True, "data": _serialize(row, db), "meta": {"duplicate": True}}
     if row.status != "dispatched":
         return api_error("RESPONSE_NOT_DISPATCHED", "Only a dispatched response request can be completed.", 409)
+    mode = row.execution_mode or ("dry_run" if row.dry_run else "live")
+    if (mode == "dry_run" and body.status == "succeeded") or (mode == "live" and body.status == "dry_run_completed"):
+        return api_error("INVALID_CALLBACK_STATUS", f"Callback status {body.status} is incompatible with {mode} mode.", 422)
     row.status = body.status
     row.execution_id = body.execution_id
     row.result = body.result

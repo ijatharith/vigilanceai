@@ -201,3 +201,35 @@ def test_isolate_undo_propagates_iptables_failure(tmp_path):
     assert entry["result"] == "error"
     assert "RuntimeError" in entry["detail"]
 
+
+def test_block_special_and_mapped_ips_refused(tmp_path):
+    for bad_ip in ("0.0.0.1", "240.0.0.1", "255.255.255.255", "::ffff:192.168.0.12", "fe80::1"):
+        r = Runner()
+        code, entry = run(tmp_path, "vigilance-block-ip", r, op="apply", request_id="resp-0123456789ab", srcip=bad_ip)
+        assert code == 3 and entry["result"] == "refused"
+        assert r.calls == []
+
+
+def test_block_apply_fails_when_hook_fails(tmp_path):
+    class FailingHookRunner(Runner):
+        def __call__(self, cmd):
+            self.calls.append(cmd)
+            if "-I" in cmd and "INPUT" in cmd:
+                return 1
+            return 0 if "-C" not in cmd else 1
+
+    code, entry = run(tmp_path, "vigilance-block-ip", FailingHookRunner(), op="apply", request_id="resp-0123456789ab", srcip="203.0.113.7")
+    assert code == 1 and entry["result"] == "error"
+
+
+def test_forensics_undo_and_invalid_op_and_bad_user_refused(tmp_path):
+    code, entry = run(tmp_path, "vigilance-forensics", Runner(), op="undo", request_id="resp-0123456789ab")
+    assert code == 3 and entry["result"] == "refused"
+
+    code2, entry2 = run(tmp_path, "vigilance-block-ip", Runner(), op="drop", request_id="resp-0123456789ab", srcip="203.0.113.7")
+    assert code2 == 3 and entry2["result"] == "refused"
+
+    code3, entry3 = run(tmp_path, "vigilance-user", Runner(), op="apply", request_id="resp-0123456789ab", user="bad;user")
+    assert code3 == 3 and entry3["result"] == "refused"
+
+
