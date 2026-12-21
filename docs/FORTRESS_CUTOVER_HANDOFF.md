@@ -1,8 +1,8 @@
 # Vigilance Fortress Cutover Handoff
 
-Cutover completed on **2026-12-21 UTC** on VM101 (`100.64.192.106`). VM100 (`100.101.92.94`), `vigilance-wazuh`, and `vigilance-backend` on VM100 were not modified.
+Cutover completed on **2026-12-21 UTC** on VM101 (`100.64.192.106`). VM100 (`100.101.92.94`), `vigilance-wazuh`, and `vigilance-backend` were not modified.
 
-- **Canonical URL**: [https://docker.tailfec4f0.ts.net/](https://docker.tailfec4f0.ts.net/) (Tailscale Funnel)
+- **Canonical URL**: [https://docker.tailfec4f0.ts.net/](https://docker.tailfec4f0.ts.net/) (Tailscale Serve, tailnet only)
 - **Git branch**: `feat/fortress-cutover`
   - `c8939a9` — `feat(fortress): commit verified Codex Fortress baseline`
   - `baf9586` — `style(fortress): polish Fortress HUD icons, status badges, and evidence typography`
