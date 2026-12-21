@@ -1,0 +1,75 @@
+name: vigilance-siege
+services:
+  frontend:
+    build:
+      context: ./frontend
+      target: siege
+    ports:
+      - "127.0.0.1:8181:8080"
+    depends_on:
+      - tunnel
+    restart: unless-stopped
+  backend:
+    build: ./backend
+    command: ["uvicorn", "app.siege.api:application", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-server-header"]
+    network_mode: service:tunnel
+    env_file: .env
+    environment:
+      SIEGE_DATABASE_URL: postgresql+psycopg://siege:${SIEGE_DB_PASSWORD:?Set SIEGE_DB_PASSWORD}@postgres:5432/siege
+      SIEGE_WAZUH_CA: /run/wazuh-ca.pem
+      WAZUH_INDEXER_URL: https://127.0.0.1:9200
+    volumes:
+      - ./.deploy/wazuh-root-ca.pem:/run/wazuh-ca.pem:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      tunnel:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/siege/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+  postgres:
+    image: postgres:17.6-alpine3.22
+    environment:
+      POSTGRES_USER: siege
+      POSTGRES_DB: siege
+      POSTGRES_PASSWORD: ${SIEGE_DB_PASSWORD:?Set SIEGE_DB_PASSWORD}
+    volumes:
+      - siege-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "siege", "-d", "siege"]
+      interval: 4s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+  tunnel:
+    build: ./infra/ssh-tunnel
+    command:
+      - -N
+      - -T
+      - -L
+      - 127.0.0.1:9200:127.0.0.1:9200
+      - -i
+      - /run/ssh/key
+      - -o
+      - UserKnownHostsFile=/run/ssh/known_hosts
+      - -o
+      - StrictHostKeyChecking=yes
+      - -o
+      - BatchMode=yes
+      - -o
+      - ExitOnForwardFailure=yes
+      - -o
+      - ServerAliveInterval=20
+      - -o
+      - ServerAliveCountMax=2
+      - ${SIEGE_WAZUH_SSH_TARGET:?Set Wazuh tunnel target}
+    volumes:
+      - ./.deploy/wazuh_tunnel_key:/run/ssh/key:ro
+      - ./.deploy/wazuh_known_hosts:/run/ssh/known_hosts:ro
+    restart: unless-stopped
+volumes:
+  siege-data:

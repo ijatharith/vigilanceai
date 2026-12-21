@@ -1,0 +1,85 @@
+import os
+
+from fastapi.testclient import TestClient
+
+
+def test_two_person_case_workflow():
+    from app.siege.api import create_app
+
+    application = create_app(os.getenv("SIEGE_TEST_DATABASE_URL", "sqlite+pysqlite:///:memory:"),
+                             bootstrap_token="fixture-bootstrap-token-only", secure_cookies=False)
+    with TestClient(application) as admin, TestClient(application) as reviewer:
+        assert admin.get("/api/siege/cases").status_code == 401
+        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Analyst"}).status_code == 200
+        invite = admin.post("/api/siege/invites", json={"role": "reviewer"}).json()["token"]
+        assert reviewer.post("/api/siege/join", json={"token": invite, "name": "Reviewer"}).status_code == 200
+        assert reviewer.post("/api/siege/join", json={"token": invite, "name": "Again"}).status_code == 403
+        case = admin.post("/api/siege/demo", json={"scenario": "possible_access"}).json()
+        assert case["priority"] == "Critical"
+        assert case["wazuh_severity"] == "High"
+        case_id = case["id"]
+        path = f"/api/siege/cases/{case_id}"
+        claim = admin.post(path + "/claim", json={"version": case["version"]})
+        assert claim.status_code == 200
+        assert admin.post(path + "/claim", json={"version": case["version"]}).status_code == 409
+        assert admin.post(path + "/investigate", json={"version": claim.json()["version"]}).status_code == 202
+        import time
+
+        for _ in range(40):
+            case = admin.get(path).json()
+            if case["draft"]:
+                break
+            time.sleep(0.05)
+        assert case["draft"]["source"] == "offline"
+        assert case["draft"]["assessment"] == "Possible successful access"
+        original_citations = case["draft"]["observations"][0]["citations"]
+        notes = [item["text"] for item in case["draft"]["observations"]]
+        notes[0] = "Analyst verified the original alert."
+        saved = admin.post(path + "/save", json={"version": case["version"], "summary": "Updated summary",
+                                                  "observations": notes})
+        assert saved.status_code == 200
+        case = saved.json()
+        assert case["draft"]["observations"][0] == {"text": notes[0], "citations": original_citations}
+        assert admin.post(path + "/save", json={"version": case["version"], "summary": "Bad edit",
+                                               "observations": []}).status_code == 422
+        submitted = admin.post(path + "/submit", json={"version": case["version"]})
+        assert submitted.status_code == 200
+        assert reviewer.get(path).json()["submitted"]["summary"] == "Updated summary"
+        review = {"version": submitted.json()["version"], "decision": "approve", "reason": "Checked cited evidence"}
+        assert admin.post(path + "/review", json=review).status_code == 403
+        approved = reviewer.post(path + "/review", json=review)
+        assert approved.status_code == 200
+        assert reviewer.post(path + "/resolve", json={"version": approved.json()["version"], "reason": "Review complete"}).status_code == 200
+        assert reviewer.get(path).json()["status"] == "Resolved"
+        reviewer_id = reviewer.get("/api/siege/me").json()["id"]
+        assert admin.post(f"/api/siege/team/{reviewer_id}/revoke").status_code == 200
+        assert reviewer.get("/api/siege/me").status_code == 401
+        recovery = admin.post("/api/siege/invites", json={"role": "reviewer", "member_id": reviewer_id}).json()["token"]
+        assert reviewer.post("/api/siege/join", json={"token": recovery, "name": "Reviewer"}).json()["id"] == reviewer_id
+
+
+def test_ingest_deduplicates_and_keeps_context_separate():
+    from app.siege.store import Base, Case, Endpoint, Evidence, connect, ingest
+    from sqlalchemy import select
+    engine, sessions = connect("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    def hit(doc, rule, level, minute, account="ops"):
+        return {"_index": "wazuh-alerts-4.x-fixture", "_id": doc, "_source": {
+            "timestamp": f"2026-12-21T12:{minute}:00Z", "agent": {"id": "001"},
+            "rule": {"id": rule, "level": level, "groups": ["sshd"]},
+            "decoder": {"name": "sshd"}, "data": {"srcip": "192.0.2.10", "dstuser": account},
+        }}
+
+    with sessions.begin() as db:
+        db.add(Endpoint(id="001", name="Server A"))
+    with sessions.begin() as db:
+        assert ingest(db, hit("f", "5716", 5, "00")) is None
+        first = ingest(db, hit("a", "5763", 10, "01"))
+        assert first is not None
+        assert ingest(db, hit("a", "5763", 10, "01")) is None
+        assert ingest(db, hit("b", "5763", 10, "12")).id == first.id
+        assert ingest(db, hit("c", "5763", 10, "28")).id != first.id
+    with sessions() as db:
+        assert len(db.scalars(select(Case)).all()) == 2
+        assert len(db.scalars(select(Evidence)).all()) == 3

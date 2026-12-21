@@ -1,0 +1,412 @@
+"""Isolated web API for the Vigilance castle and review workspace."""
+
+import asyncio
+import os
+import secrets
+from contextlib import asynccontextmanager, suppress
+from datetime import datetime, timedelta
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app.integrations.wazuh import wazuh
+from app.siege import collect, playbook
+from app.siege.store import Activity, Base, Case, Endpoint, Evidence, Member, Monitor, Token, case_view, connect, digest, evidence_for, now, uid
+
+COOKIE = "vigil_siege"
+PREFIX = "/api/siege"
+
+
+def expires(**kwargs):
+    return (datetime.fromisoformat(now()) + timedelta(**kwargs)).isoformat(timespec="milliseconds")
+
+
+class Join(BaseModel):
+    token: str = Field(min_length=20, max_length=128)
+    name: str = Field(min_length=1, max_length=80)
+
+
+class Invite(BaseModel):
+    role: Literal["analyst", "reviewer"]
+    member_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+
+class Change(BaseModel):
+    version: int = Field(ge=1)
+    reason: str = Field(default="", max_length=1200)
+    decision: Literal["approve", "revise"] | None = None
+    summary: str | None = Field(default=None, max_length=1000)
+    observations: list[str] | None = Field(default=None, max_length=8)
+    recommendations: list[str] | None = Field(default=None, max_length=5)
+    limitations: list[str] | None = Field(default=None, max_length=5)
+
+
+class EndpointChoice(BaseModel):
+    id: str = Field(pattern=r"^[0-9]{3,12}$")
+    active: bool = True
+
+
+class Fixture(BaseModel):
+    scenario: Literal["possible_access", "failed_only"]
+
+
+def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
+    engine, sessions = connect(url)
+    jobs = set()
+
+    @asynccontextmanager
+    async def lifespan(_):
+        Base.metadata.create_all(engine)
+        with sessions.begin() as db:
+            if db.get(Monitor, 1) is None:
+                db.add(Monitor(id=1))
+            for case in db.scalars(select(Case).where(Case.job.is_not(None))):
+                case.job, case.job_expires = None, None
+                case.version += 1
+                db.add(Activity(case_id=case.id, actor="System", action="Draft interrupted"))
+        task = asyncio.create_task(collect.watch(sessions)) if live else None
+        try:
+            yield
+        finally:
+            if task:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+            pending = list(jobs)
+            for job in pending:
+                job.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            engine.dispose()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def browser_boundary(request, call_next):
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            expected = os.getenv("SIEGE_ORIGIN")
+            if (origin and expected and origin != expected) or request.headers.get("sec-fetch-site") == "cross-site":
+                return Response(status_code=403)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def current(db, request, roles=()):
+        token = request.cookies.get(COOKIE)
+        row = db.get(Token, digest(token)) if token else None
+        member = db.get(Member, row.member_id) if row and row.kind == "session" and row.expires > now() else None
+        if not member or not member.active:
+            raise HTTPException(401, "Sign in to continue.")
+        if roles and member.role not in roles:
+            raise HTTPException(403, "Your role cannot perform this action.")
+        return member
+
+    def member_view(member):
+        return {"id": member.id, "name": member.name, "role": member.role}
+
+    @app.get(PREFIX + "/health")
+    def health():
+        with sessions() as db:
+            mon = db.get(Monitor, 1)
+            return {"status": "ok", "monitor": mon.status, "checked": mon.checked}
+
+    @app.post(PREFIX + "/join")
+    def join(data: Join, response: Response):
+        name = data.name.strip()
+        if not name:
+            raise HTTPException(422, "Enter your name.")
+        with sessions.begin() as db:
+            db.get(Monitor, 1, with_for_update=True)
+            row = db.get(Token, digest(data.token), with_for_update=True)
+            if row and row.kind == "invite" and row.expires > now():
+                role = row.role
+                returning = db.get(Member, row.member_id, with_for_update=True) if row.member_id else None
+                if row.member_id and (not returning or returning.active):
+                    raise HTTPException(403, "Recovery invitation is no longer valid.")
+                db.delete(row)
+            elif (bootstrap_token and secrets.compare_digest(data.token.encode(), bootstrap_token.encode())
+                  and not db.scalar(select(Member.id).where(Member.role == "admin").limit(1))):
+                role = "admin"
+                returning = None
+            else:
+                raise HTTPException(403, "Invitation is invalid, expired, or already used.")
+            member = returning or Member(name=name, role=role)
+            if returning:
+                member.active = True
+            else:
+                db.add(member)
+            db.flush()
+            raw = secrets.token_urlsafe(32)
+            db.add(Token(hash=digest(raw), kind="session", expires=expires(days=7), member_id=member.id))
+            response.set_cookie(COOKIE, raw, max_age=604800, httponly=True, secure=secure_cookies, samesite="strict")
+            return member_view(member)
+
+    @app.get(PREFIX + "/me")
+    def me(request: Request):
+        with sessions() as db:
+            return member_view(current(db, request))
+
+    @app.post(PREFIX + "/logout")
+    def logout(request: Request, response: Response):
+        with sessions.begin() as db:
+            current(db, request)
+            db.delete(db.get(Token, digest(request.cookies[COOKIE])))
+        response.delete_cookie(COOKIE, secure=secure_cookies, httponly=True, samesite="strict")
+        return {"ok": True}
+
+    @app.post(PREFIX + "/invites")
+    def invite(data: Invite, request: Request):
+        with sessions.begin() as db:
+            current(db, request, ("admin",))
+            if data.member_id:
+                member = db.get(Member, data.member_id)
+                if not member or member.active or member.role != data.role:
+                    raise HTTPException(409, "Select a revoked member to recover.")
+            raw = secrets.token_urlsafe(32)
+            db.add(Token(hash=digest(raw), kind="invite", role=data.role, expires=expires(hours=24), member_id=data.member_id))
+            return {"token": raw}
+
+    @app.get(PREFIX + "/team")
+    def team(request: Request):
+        with sessions() as db:
+            current(db, request, ("admin",))
+            return [{**member_view(member), "active": member.active} for member in db.scalars(select(Member).order_by(Member.name))]
+
+    @app.post(PREFIX + "/team/{member_id}/revoke")
+    def revoke(member_id: str, request: Request):
+        with sessions.begin() as db:
+            current(db, request, ("admin",))
+            member = db.get(Member, member_id, with_for_update=True)
+            if not member or member.role == "admin":
+                raise HTTPException(404, "Member is unavailable.")
+            member.active = False
+            for token in db.scalars(select(Token).where(Token.member_id == member.id)):
+                db.delete(token)
+        return {"ok": True}
+
+    @app.get(PREFIX + "/agents")
+    async def agents(request: Request):
+        with sessions() as db:
+            current(db, request, ("admin",))
+        try:
+            result = await wazuh.get_agents(limit=500)
+            return [{"id": a["id"], "name": a["name"], "status": a["status"]} for a in result["data"]["affected_items"] if a["id"] != "000"]
+        except Exception:
+            raise HTTPException(503, "Wazuh Manager inventory is unavailable.") from None
+
+    @app.post(PREFIX + "/endpoints")
+    async def choose_endpoint(data: EndpointChoice, request: Request):
+        with sessions() as db:
+            current(db, request, ("admin",))
+        match = next((a for a in await agents(request) if a["id"] == data.id), None) if data.active else None
+        if data.active and not match:
+            raise HTTPException(404, "Agent is absent from Wazuh inventory.")
+        with sessions.begin() as db:
+            current(db, request, ("admin",))
+            mon = db.get(Monitor, 1, with_for_update=True)
+            row = db.get(Endpoint, data.id)
+            if data.active:
+                active = list(db.scalars(select(Endpoint).where(Endpoint.active)))
+                if len(active) >= 4 and not (row and row.active):
+                    raise HTTPException(409, "At most four endpoints can be monitored.")
+                if row is None:
+                    db.add(Endpoint(id=data.id, name=match["name"][:100]))
+                else:
+                    row.active = True
+            elif row:
+                row.active = False
+            mon.epoch += 1
+            mon.cursor = None
+        return {"ok": True}
+
+    @app.get(PREFIX + "/cases")
+    def cases(request: Request, history: bool = False, offset: int = 0):
+        with sessions() as db:
+            current(db, request)
+            condition = Case.status == "Resolved" if history else Case.status != "Resolved"
+            records = list(db.scalars(select(Case).where(condition).order_by(Case.last.desc(), Case.id).offset(max(0, offset)).limit(101)))
+            return {"cases": [case_view(db, c) for c in records[:100]],
+                    "next_offset": max(0, offset) + 100 if len(records) > 100 else None,
+                    "endpoints": [{"id": e.id, "name": e.name, "synthetic": e.synthetic}
+                                  for e in db.scalars(select(Endpoint).where(Endpoint.active).order_by(Endpoint.id))]}
+
+    @app.get(PREFIX + "/cases/{case_id}")
+    def detail(case_id: str, request: Request):
+        with sessions() as db:
+            current(db, request)
+            case = db.get(Case, case_id)
+            if not case:
+                raise HTTPException(404, "Case not found.")
+            return case_view(db, case, detail=True)
+
+    def locked(db, case_id, version):
+        case = db.get(Case, case_id, with_for_update=True)
+        if not case:
+            raise HTTPException(404, "Case not found.")
+        if case.version != version:
+            raise HTTPException(409, "This case changed. Reload it and try again.")
+        return case
+
+    def edit_draft(draft, data):
+        edited = {**draft, "summary": data.summary.strip()}
+        for field in ("observations", "recommendations", "limitations"):
+            supplied = getattr(data, field)
+            if supplied is None:
+                continue
+            if len(supplied) != len(draft[field]) or any(not t.strip() or len(t) > 1200 for t in supplied):
+                raise HTTPException(422, "Each section must keep its cited items and contain valid text.")
+            edited[field] = [t.strip() if field == "limitations" else {**old, "text": t.strip()}
+                             for old, t in zip(draft[field], supplied)]
+        return edited
+
+    async def run_draft(case_id, job):
+        try:
+            with sessions() as db:
+                case = db.get(Case, case_id)
+                version = case.version
+            if not await collect.refresh(sessions, case_id, version):
+                return
+            with sessions() as db:
+                case = db.get(Case, case_id)
+                if case.job != job:
+                    return
+                version = case.version
+                draft = playbook.draft_for(case, evidence_for(db, case_id))
+            draft = await playbook.enhance(case, draft)
+            with sessions.begin() as db:
+                case = db.get(Case, case_id, with_for_update=True)
+                if case.job == job and case.version == version:
+                    case.draft = draft
+                    case.status = "In Investigation"
+                    case.version += 1
+                    db.add(Activity(case_id=case_id, actor="Playbook", action="Draft generated", detail={"source": draft["source"]}))
+        finally:
+            with sessions.begin() as db:
+                case = db.get(Case, case_id, with_for_update=True)
+                if case.job == job:
+                    case.job, case.job_expires = None, None
+                    case.version += 1
+
+    @app.post(PREFIX + "/cases/{case_id}/investigate", status_code=202)
+    async def investigate(case_id: str, data: Change, request: Request):
+        with sessions.begin() as db:
+            member = current(db, request)
+            case = locked(db, case_id, data.version)
+            if case.owner != member.id or case.status not in ("In Investigation", "Needs Revision"):
+                raise HTTPException(403, "Only the case owner can draft this report.")
+            if case.job and case.job_expires > now():
+                raise HTTPException(409, "Draft is already running.")
+            case.job, case.job_expires = uid(), expires(minutes=2)
+            case.version += 1
+            job = case.job
+        task = asyncio.create_task(run_draft(case_id, job))
+        jobs.add(task)
+        task.add_done_callback(jobs.discard)
+        return {"job": job}
+
+    @app.post(PREFIX + "/cases/{case_id}/refresh")
+    async def refresh(case_id: str, data: Change, request: Request):
+        with sessions() as db:
+            member = current(db, request)
+            case = locked(db, case_id, data.version)
+            if case.owner != member.id or case.status not in ("In Investigation", "Needs Revision"):
+                raise HTTPException(403, "Only the case owner can refresh evidence during investigation.")
+        if not await collect.refresh(sessions, case_id, data.version):
+            raise HTTPException(409, "This case changed. Reload it and try again.")
+        return detail(case_id, request)
+
+    @app.post(PREFIX + "/cases/{case_id}/{action}")
+    def change(case_id: str, action: Literal["claim", "save", "submit", "review", "resolve", "comment"], data: Change, request: Request):
+        with sessions.begin() as db:
+            member = current(db, request)
+            case = locked(db, case_id, data.version)
+            editable = case.status in ("In Investigation", "Needs Revision") and case.owner == member.id
+            if action == "claim":
+                if member.role not in ("admin", "analyst") or case.status != "New":
+                    raise HTTPException(403, "This case cannot be claimed.")
+                case.owner, case.status = member.id, "In Investigation"
+            elif action in ("save", "submit"):
+                if not editable:
+                    raise HTTPException(403, "Only the owner can edit or submit this case.")
+                if not case.draft or (case.job and case.job_expires > now()):
+                    raise HTTPException(409, "Generate a draft first.")
+                if action == "save":
+                    if not data.summary or not data.summary.strip():
+                        raise HTTPException(422, "Enter a summary.")
+                    case.draft = edit_draft(case.draft, data)
+                else:
+                    if case.draft["evidence_version"] != case.evidence_version:
+                        raise HTTPException(409, "Evidence changed. Generate an updated draft first.")
+                    case.submitted = {**case.draft, "author_id": member.id, "at": now()}
+                    case.status = "Awaiting Review"
+            elif action in ("review", "resolve"):
+                author = case.submitted.get("author_id") if case.submitted else None
+                if member.role not in ("reviewer", "admin") or member.id in (case.owner, author):
+                    raise HTTPException(403, "A different reviewer must make this decision.")
+                expected = "Awaiting Review" if action == "review" else "Approved"
+                if case.status != expected:
+                    raise HTTPException(409, "Case is not ready for this decision.")
+                if not data.reason.strip() or (action == "review" and data.decision is None):
+                    raise HTTPException(422, "Enter the reason for this decision.")
+                if action == "review":
+                    if data.decision == "approve" and case.submitted["evidence_version"] != case.evidence_version:
+                        raise HTTPException(409, "New evidence arrived. Return this case for an updated draft.")
+                    case.status = "Approved" if data.decision == "approve" else "Needs Revision"
+                    owner = db.get(Member, case.owner) if case.owner else None
+                    if case.status == "Needs Revision" and not (owner and owner.active):
+                        case.owner, case.status = None, "New"
+                else:
+                    case.status = "Resolved"
+            elif not data.reason.strip() or case.status == "Resolved":
+                raise HTTPException(422, "Add a comment to an active case.")
+            case.version += 1
+            db.add(Activity(case_id=case.id, actor=member.name, action=action,
+                            detail={"reason": data.reason.strip(), "decision": data.decision,
+                                    **({"revision": case.submitted} if action == "submit" else {})}))
+            db.flush()
+            return case_view(db, case, detail=True)
+
+    @app.post(PREFIX + "/demo")
+    def fixture(data: Fixture, request: Request):
+        if live and os.getenv("SIEGE_ALLOW_FIXTURES") != "true":
+            raise HTTPException(404, "Demo fixtures are disabled.")
+        with sessions.begin() as db:
+            current(db, request, ("admin",))
+            db.get(Monitor, 1, with_for_update=True)
+            endpoint_id = "fixture-a" if data.scenario == "possible_access" else "fixture-b"
+            endpoint = db.get(Endpoint, endpoint_id)
+            if endpoint is None or not endpoint.active:
+                if len(list(db.scalars(select(Endpoint.id).where(Endpoint.active)))) >= 4:
+                    raise HTTPException(409, "Free an endpoint slot before adding a demo fortress.")
+                if endpoint is None:
+                    endpoint = Endpoint(id=endpoint_id, name="Demo Gateway" if endpoint_id == "fixture-a" else "Demo Bastion", synthetic=True)
+                    db.add(endpoint)
+                    db.flush()
+                else:
+                    endpoint.active = True
+            case_id = uid()
+            first, last = expires(minutes=-4), now()
+            success = data.scenario == "possible_access"
+            case = Case(id=case_id, endpoint=endpoint_id, ip="192.0.2.10", account="demo-operator", first=first,
+                        last=last, level=10, synthetic=True, coverage="fixture", linked_success=success)
+            db.add(case)
+            db.flush()
+            kinds = [("failure", "5716", 5)] * 12 + [("detection", "5763", 10)]
+            if success:
+                kinds.append(("success", "5715", 3))
+            for i, (kind, rule, level) in enumerate(kinds):
+                db.add(Evidence(case_id=case_id, index="synthetic-fixture", document=f"{case_id}-{i}",
+                                at=expires(minutes=-4, seconds=i * 12), kind=kind, rule=rule, level=level))
+            db.add(Activity(case_id=case_id, actor="Demo", action="Synthetic case created"))
+            db.flush()
+            return case_view(db, case, detail=True)
+
+    return app
+
+
+def application():
+    return create_app(os.environ["SIEGE_DATABASE_URL"], os.getenv("SIEGE_BOOTSTRAP_TOKEN", ""),
+                      secure_cookies=os.getenv("SIEGE_SECURE_COOKIES", "true") == "true",
+                      live=os.getenv("SIEGE_WATCH_ENABLED") == "true")
