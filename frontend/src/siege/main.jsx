@@ -5,10 +5,12 @@ import {actionSound, createSound, draftReady} from "./sound";
 import {caseEvents, createNotifier, dueReminders, shouldNotify, tabTitle, toastText} from "./alerts";
 import {mitreName, ruleInfo, ruleSummary} from "./rules";
 import {attackActivity} from "./activity";
+import {createAmbience} from "./ambience";
 import "./siege.css";
 
 const sound = createSound();
 const notifier = createNotifier();
+const ambience = createAmbience();
 
 async function api(path, data) {
   const res = await fetch("/api/siege" + path, data === undefined ? {} : {
@@ -108,6 +110,10 @@ function Icon({name, size = 16, className}) {
       return <svg {...props}><polyline points="4.5 12.5 9.5 17.5 19.5 6.5"/></svg>;
     case "sound":
       return <svg {...props}><polygon points="4 9.5 8 9.5 13 5 13 19 8 14.5 4 14.5 4 9.5"/><path d="M16.2 9a4.2 4.2 0 0 1 0 6"/><path d="M18.8 6.4a8 8 0 0 1 0 11.2"/></svg>;
+    case "ambience":
+      return <svg {...props}><path d="M3 9c2.5-2 4.5-2 7 0s4.5 2 7 0 3-1.5 4-1"/><path d="M3 14c2.5-2 4.5-2 7 0s4.5 2 7 0 3-1.5 4-1"/><path d="M3 19c2.5-2 4.5-2 7 0s4.5 2 7 0 3-1.5 4-1"/></svg>;
+    case "ambience-off":
+      return <svg {...props}><path d="M3 9c2.5-2 4.5-2 7 0s4.5 2 7 0 3-1.5 4-1"/><path d="M3 14c2.5-2 4.5-2 7 0s4.5 2 7 0 3-1.5 4-1"/><line x1="4" y1="3.5" x2="20" y2="20.5"/></svg>;
     case "bell":
       return <svg {...props}><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15L6 16Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>;
     case "bell-off":
@@ -165,6 +171,8 @@ function App() {
   const [paused, setPaused] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
   const [theme, setTheme] = useState("night");
   const [muted, setMutedState] = useState(() => sound.muted());
+  const [ambienceOn, setAmbienceOn] = useState(() => ambience.enabled());
+  const ambienceState = useRef({theme: "night", muted: false});
   const sessionRef = useRef(null), lastCases = useRef(null), draftWaiting = useRef(null);
   const [toasts, setToasts] = useState([]);
   const [notifyUi, setNotifyUi] = useState(() => ({enabled: notifier.enabled(), permission: notifier.permission()}));
@@ -217,6 +225,18 @@ function App() {
   useEffect(() => { if (joinToken) checkInvite(joinToken); }, []);
   useEffect(() => { scene.current.update(snapshot.endpoints, [...snapshot.cases, ...removed]); }, [snapshot, removed]);
   useEffect(() => { scene.current.theme(theme); }, [theme]);
+  useEffect(() => {
+    ambienceState.current = {theme, muted};
+    ambience.update({theme, muted, hidden: document.hidden});
+  }, [theme, muted]);
+  useEffect(() => {
+    // Browsers only allow sound after a click or key press, and there's no point playing to a hidden tab.
+    const sync = () => ambience.update({...ambienceState.current, hidden: document.hidden});
+    addEventListener("pointerdown", sync, {passive: true});
+    addEventListener("keydown", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {removeEventListener("pointerdown", sync); removeEventListener("keydown", sync); document.removeEventListener("visibilitychange", sync);};
+  }, []);
   useEffect(() => { scene.current.pause(paused); }, [paused]);
 
   const refresh = useCallback(async () => {
@@ -575,6 +595,9 @@ function App() {
         <button className="icon" aria-label={paused?"Resume motion":"Pause motion"} aria-pressed={paused} onClick={()=>setPaused(!paused)}><Icon name={paused?"play":"pause"} size={16}/></button>
         <button className="icon" aria-label="Change lighting" onClick={()=>setTheme(theme==="night"?"dusk":"night")}><Icon name={theme==="night"?"moon":"sun"} size={16}/></button>
         <button className="icon" aria-label={muted?"Turn sound on":"Mute sound"} aria-pressed={muted} onClick={()=>{sound.setMuted(!muted); setMutedState(!muted);}}><Icon name={muted?"mute":"sound"} size={16}/></button>
+        <button className="icon" aria-label={ambienceOn?"Turn background sound off":"Turn background sound on"} aria-pressed={ambienceOn} disabled={muted}
+          title={muted?"Sound is muted":theme==="night"?"Background sound: crickets and torches":"Background sound: birds and wind"}
+          onClick={()=>{const next=!ambienceOn; ambience.setEnabled(next,{theme,muted,hidden:document.hidden}); setAmbienceOn(next);}}><Icon name={ambienceOn?"ambience":"ambience-off"} size={16}/></button>
         {notifier.supported()&&(()=>{const on=notifyUi.enabled&&notifyUi.permission==="granted", blocked=notifyUi.permission==="denied";
           return <button className="icon" aria-label={on?"Turn off notifications":"Turn on notifications"} aria-pressed={on} disabled={blocked} title={blocked?"Blocked in browser settings":undefined} onClick={toggleNotify}><Icon name={on?"bell":"bell-off"} size={16}/></button>;})()}
         <button className="icon" aria-label="Reset camera" onClick={()=>scene.current.reset()}><Icon name="reset" size={16}/></button>
