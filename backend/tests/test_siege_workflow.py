@@ -558,3 +558,84 @@ def test_poll_schedules_context_coordinator_without_cloud_ai(monkeypatch):
             assert cases[0].owner is None
 
     asyncio.run(run())
+
+
+def test_poll_rechecks_recent_active_case_for_late_success(monkeypatch):
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+    from app.siege import collect
+    from app.siege.store import Base, Case, Endpoint, Evidence, Monitor, case_view, connect
+
+    engine, sessions = connect("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    now_dt = datetime.now(UTC)
+    iso = lambda dt: dt.isoformat(timespec="milliseconds")
+
+    with sessions.begin() as db:
+        db.add(Monitor(id=1))
+        db.add(Endpoint(id="006", name="lab-linux", active=True, synthetic=False))
+        db.flush()
+        # Eligible: active, last 2m ago, attempted 30s ago
+        db.add(Case(id="c-eligible", endpoint="006", ip="192.0.2.10", account="target",
+                    first=iso(now_dt - timedelta(minutes=3)), last=iso(now_dt - timedelta(minutes=2)),
+                    level=10, coverage="indexed_window", linked_success=False,
+                    context_checked=iso(now_dt - timedelta(seconds=30)),
+                    context_attempted=iso(now_dt - timedelta(seconds=30))))
+        db.add(Evidence(case_id="c-eligible", index="wazuh-alerts-4.x-fixture", document="f1",
+                        at=iso(now_dt - timedelta(minutes=3)), kind="failure", rule="5760", level=5))
+        db.add(Evidence(case_id="c-eligible", index="wazuh-alerts-4.x-fixture", document="d1",
+                        at=iso(now_dt - timedelta(minutes=2)), kind="detection", rule="5763", level=10))
+        # Fresh: attempted 2s ago (must NOT be re-checked yet)
+        db.add(Case(id="c-fresh", endpoint="006", ip="192.0.2.11", account="target",
+                    first=iso(now_dt - timedelta(minutes=2)), last=iso(now_dt - timedelta(minutes=1)),
+                    level=10, coverage="indexed_window", linked_success=False,
+                    context_checked=iso(now_dt - timedelta(seconds=2)),
+                    context_attempted=iso(now_dt - timedelta(seconds=2))))
+        # Old: last 30m ago (outside 15m window, must NOT be re-checked)
+        db.add(Case(id="c-old", endpoint="006", ip="192.0.2.12", account="target",
+                    first=iso(now_dt - timedelta(minutes=31)), last=iso(now_dt - timedelta(minutes=30)),
+                    level=10, coverage="indexed_window", linked_success=False,
+                    context_checked=iso(now_dt - timedelta(minutes=20)),
+                    context_attempted=iso(now_dt - timedelta(minutes=20))))
+
+    class EmptyResponse:
+        def raise_for_status(self):
+            return self
+        def json(self):
+            return {"_scroll_id": None, "timed_out": False, "_shards": {"failed": 0}, "hits": {"hits": []}}
+
+    class EmptyClient:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_):
+            return False
+        async def post(self, *_args, **_kwargs):
+            return EmptyResponse()
+
+    checked_ids = []
+    async def fake_context(case):
+        checked_ids.append(case.id)
+        if case.id == "c-eligible":
+            return [collect.normalize({"_index": "wazuh-alerts-4.x-fixture", "_id": "s-late", "_source": {
+                "timestamp": iso(now_dt - timedelta(minutes=1)), "agent": {"id": "006"},
+                "rule": {"id": "5715", "level": 3, "groups": ["sshd"]},
+                "decoder": {"name": "sshd"}, "data": {"srcip": "192.0.2.10", "dstuser": "target"},
+            }})], "indexed_window"
+        return [], "indexed_window"
+
+    monkeypatch.setattr(collect, "client", EmptyClient)
+    monkeypatch.setattr(collect, "context_for", fake_context)
+
+    async def run():
+        coord = collect.ContextCoordinator(sessions, max_concurrent=2, cooldown_s=0.01, max_retries=2)
+        await collect.poll(sessions, coordinator=coord)
+        await coord.wait_idle()
+        assert checked_ids == ["c-eligible"]
+        with sessions() as db:
+            c = db.get(Case, "c-eligible")
+            assert c.linked_success is True
+            assert case_view(db, c)["priority"] == "Critical"
+            assert db.get(Case, "c-fresh").linked_success is False
+            assert db.get(Case, "c-old").linked_success is False
+
+    asyncio.run(run())

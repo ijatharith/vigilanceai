@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timedelta
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
@@ -90,13 +90,24 @@ async def poll(sessions, coordinator=None):
     if coordinator is not None:
         for case_id in touched:
             coordinator.schedule(case_id, reset_backoff=True)
+        now_dt = datetime.fromisoformat(now())
+        window_cutoff = (now_dt - timedelta(minutes=15)).isoformat(timespec="milliseconds")
+        recheck_cutoff = (now_dt - timedelta(seconds=20)).isoformat(timespec="milliseconds")
         with sessions() as db:
-            unchecked = list(db.scalars(select(Case.id).where(
-                Case.coverage == "not_checked",
+            candidates = list(db.scalars(select(Case.id).where(
                 ~Case.synthetic,
                 Case.status.not_in(("Approved", "Resolved")),
+                or_(
+                    Case.coverage == "not_checked",
+                    and_(
+                        Case.last >= window_cutoff,
+                        Case.ip.is_not(None),
+                        Case.account.is_not(None),
+                        or_(Case.context_attempted.is_(None), Case.context_attempted <= recheck_cutoff),
+                    ),
+                ),
             ).order_by(Case.last.desc(), Case.id).limit(20)))
-        for case_id in unchecked:
+        for case_id in candidates:
             if case_id not in touched:
                 coordinator.schedule(case_id, reset_backoff=False)
 
