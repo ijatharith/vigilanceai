@@ -754,3 +754,65 @@ def test_ai_packet_includes_sanitized_timeline_and_strips_identifiers(monkeypatc
     assert "100.113.46.112" not in sent_user
     assert "secret-admin" not in sent_user
     assert "40112" in sent_user
+
+
+def test_admin_can_delete_case_permanently_and_delete_member():
+    from app.siege.api import create_app
+    from app.siege.store import Case, Endpoint, connect, ingest
+
+    url = "sqlite+pysqlite:///file:siege_admin_delete?mode=memory&cache=shared&uri=true"
+    application = create_app(url, bootstrap_token="fixture-bootstrap-token-only", secure_cookies=False)
+    with TestClient(application) as admin, TestClient(application) as analyst:
+        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Admin",
+                                                   "username": "admin_del", "password": "test-password-1"}).status_code == 200
+        tok = admin.post("/api/siege/invites", json={"role": "analyst"}).json()["token"]
+        joined = analyst.post("/api/siege/join", json={"token": tok, "name": "Analyst",
+                                                       "username": "analyst_del", "password": "test-password-2"})
+        assert joined.status_code == 200
+        analyst_id = joined.json()["id"]
+        admin_id = admin.get("/api/siege/me").json()["id"]
+
+        # Seed a live Wazuh case via ingest()
+        hit = {"_index": "wazuh-alerts-4.x-fixture", "_id": "del-det-1", "_source": {
+            "timestamp": "2026-12-22T11:00:00Z", "agent": {"id": "006"},
+            "rule": {"id": "5763", "level": 10, "groups": ["sshd"]},
+            "decoder": {"name": "sshd"}, "data": {"srcip": "192.0.2.77", "dstuser": "target"},
+        }}
+        _, sessions = connect(url)
+        with sessions.begin() as db:
+            db.add(Endpoint(id="006", name="lab-del", active=True, synthetic=False))
+            db.flush()
+            live = ingest(db, hit)
+            live_id = live.id
+
+        # Non-admin denied; empty reason 422; stale version 409
+        assert analyst.post(f"/api/siege/cases/{live_id}/delete", json={"version": 1, "reason": "nope"}).status_code == 403
+        assert analyst.post(f"/api/siege/team/{admin_id}/delete").status_code == 403
+        assert admin.post(f"/api/siege/cases/{live_id}/delete", json={"version": 1, "reason": "   "}).status_code == 422
+        assert admin.post(f"/api/siege/cases/{live_id}/delete", json={"version": 99, "reason": "stale"}).status_code == 409
+
+        # Valid permanent delete removes case and prevents same alert reopening
+        res = admin.post(f"/api/siege/cases/{live_id}/delete", json={"version": 1, "reason": "Test cleanup"})
+        assert res.status_code == 200
+        assert res.json() == {"ok": True, "deleted": live_id}
+        assert admin.get(f"/api/siege/cases/{live_id}").status_code == 404
+        with sessions.begin() as db:
+            assert ingest(db, hit) is None
+        audit = admin.get("/api/siege/audit").json()
+        assert any(e["action"] == "Case deleted" and e["detail"].get("reason") == "Test cleanup" for e in audit)
+
+        # Cannot delete self (also last active admin)
+        assert admin.post(f"/api/siege/team/{admin_id}/delete").status_code == 409
+
+        # Analyst claims a demo case, then admin deletes analyst -> case returns to New
+        demo = admin.post("/api/siege/demo", json={"scenario": "failed_only"}).json()
+        assert analyst.post(f"/api/siege/cases/{demo['id']}/claim", json={"version": demo["version"]}).status_code == 200
+        del_m = admin.post(f"/api/siege/team/{analyst_id}/delete")
+        assert del_m.status_code == 200
+        assert del_m.json()["cases_returned"] == 1
+        assert analyst.get("/api/siege/me").status_code == 401
+        returned = admin.get(f"/api/siege/cases/{demo['id']}").json()
+        assert returned["status"] == "New"
+        assert returned["owner"] is None
+        audit2 = admin.get("/api/siege/audit").json()
+        assert any(e["action"] == "Member deleted" and e["detail"].get("cases_returned") == 1 for e in audit2)

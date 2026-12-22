@@ -399,6 +399,34 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
             record(db, admin.name, "Member revoked", member=member.name, role=member.role)
         return {"ok": True}
 
+    @app.post(PREFIX + "/team/{member_id}/delete")
+    def delete_member(member_id: str, request: Request):
+        with sessions.begin() as db:
+            db.get(Monitor, 1, with_for_update=True)
+            admin = current(db, request, ("admin",))
+            member = db.get(Member, member_id, with_for_update=True)
+            if not member:
+                raise HTTPException(404, "Member is unavailable.")
+            if member.id == admin.id:
+                raise HTTPException(409, "You can't delete yourself. Ask another admin.")
+            if member.role == "admin" and not db.scalar(select(func.count()).select_from(Member).where(
+                    Member.role == "admin", Member.active, Member.id != member.id)):
+                raise HTTPException(409, "Fortress needs at least one active admin.")
+            for token in db.scalars(select(Token).where(Token.member_id == member.id)):
+                db.delete(token)
+            cases_returned = 0
+            for owned in db.scalars(select(Case).where(Case.owner == member.id).with_for_update()):
+                owned.owner = None
+                if owned.status not in ("Approved", "Resolved"):
+                    owned.status = "New"
+                    owned.job, owned.job_expires = None, None
+                    owned.version += 1
+                    cases_returned += 1
+            name, role, username = member.name, member.role, member.username
+            db.delete(member)
+            record(db, admin.name, "Member deleted", member=name, role=role, username=username, cases_returned=cases_returned)
+        return {"ok": True, "deleted": member_id, "cases_returned": cases_returned}
+
     @app.get(PREFIX + "/agents")
     async def agents(request: Request):
         with sessions() as db:
@@ -581,6 +609,29 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
         if not await collect.refresh(sessions, case_id, data.version):
             raise HTTPException(409, "This case changed. Reload it and try again.")
         return detail(case_id, request)
+
+    @app.post(PREFIX + "/cases/{case_id}/delete")
+    def delete_case(case_id: str, data: Change, request: Request):
+        with sessions.begin() as db:
+            db.get(Monitor, 1, with_for_update=True)
+            admin = current(db, request, ("admin",))
+            reason = data.reason.strip()
+            if not reason:
+                raise HTTPException(422, "Enter a reason for deleting this case.")
+            case = locked(db, case_id, data.version)
+            endpoint_id = case.endpoint
+            endpoint = db.get(Endpoint, endpoint_id)
+            endpoint_name = endpoint.name if endpoint else endpoint_id
+            ip, account, status, is_synthetic = case.ip, case.account, case.status, case.synthetic
+            db.execute(delete(Activity).where(Activity.case_id == case.id))
+            db.execute(delete(Evidence).where(Evidence.case_id == case.id))
+            db.delete(case)
+            db.flush()
+            if is_synthetic and db.scalar(select(Case.id).where(Case.endpoint == endpoint_id).limit(1)) is None and endpoint:
+                endpoint.active = False
+            record(db, admin.name, "Case deleted", case_id=case_id, endpoint=endpoint_name,
+                   ip=ip, account=account, status=status, reason=reason)
+        return {"ok": True, "deleted": case_id}
 
     @app.post(PREFIX + "/cases/{case_id}/{action}")
     def change(case_id: str, action: Literal["claim", "save", "submit", "review", "resolve", "comment"], data: Change, request: Request):
