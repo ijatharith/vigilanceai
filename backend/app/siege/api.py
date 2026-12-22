@@ -2,7 +2,10 @@
 
 import asyncio
 import os
+import re
 import secrets
+import threading
+import time
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta
 from typing import Literal
@@ -13,10 +16,64 @@ from sqlalchemy import and_, case as sql_case, delete, func, or_, select
 
 from app.integrations.wazuh import wazuh
 from app.siege import collect, playbook
-from app.siege.store import Activity, Base, Case, Endpoint, Evidence, Member, Monitor, Token, case_view, connect, digest, ensure_schema, evidence_for, now, uid
+from app.siege.store import (Activity, AuthEvent, Base, Case, Endpoint, Evidence, Member, Monitor, Token, case_view, check_password,
+                              connect, digest, ensure_schema, evidence_for, hash_password, now, uid)
 
 COOKIE = "vigil_siege"
 PREFIX = "/api/siege"
+USERNAME = re.compile(r"[a-z0-9][a-z0-9._-]{2,31}")
+INVALID_INVITE = "Invitation is invalid, expired, or already used."
+TOO_MANY = "Too many attempts. Wait a few minutes and try again."
+
+
+class Limiter:
+    """Counts recent failures per key in memory; resets when the backend restarts."""
+
+    def __init__(self, limit, window):
+        self.limit, self.window, self.hits, self.lock = limit, window, {}, threading.Lock()
+
+    def _recent(self, key, moment):
+        return [t for t in self.hits.get(key, ()) if t > moment - self.window]
+
+    def blocked(self, key):
+        with self.lock:
+            recent = self._recent(key, time.monotonic())
+            if recent:
+                self.hits[key] = recent
+            else:
+                self.hits.pop(key, None)
+            return len(recent) >= self.limit
+
+    def fail(self, key):
+        with self.lock:
+            moment = time.monotonic()
+            if len(self.hits) > 10000:
+                self.hits = {k: v for k in list(self.hits) if (v := self._recent(k, moment))}
+            self.hits.setdefault(key, []).append(moment)
+
+    def clear(self, key):
+        with self.lock:
+            self.hits.pop(key, None)
+
+
+def client_ip(request):
+    # nginx sets X-Real-IP; the backend port is reachable only through nginx.
+    return request.headers.get("x-real-ip") or (request.client.host if request.client else "unknown")
+
+
+def clean_username(value):
+    username = (value or "").strip().lower()
+    if not USERNAME.fullmatch(username):
+        raise HTTPException(422, "Username must be 3-32 characters: letters, numbers, dots, dashes or underscores, "
+                                 "starting with a letter or number.")
+    return username
+
+
+def check_new_password(password, username):
+    if len(password) < 12:
+        raise HTTPException(422, "Password must be at least 12 characters.")
+    if password.strip().lower() == username:
+        raise HTTPException(422, "Password must not be the same as the username.")
 
 
 def expires(**kwargs):
@@ -25,12 +82,24 @@ def expires(**kwargs):
 
 class Join(BaseModel):
     token: str = Field(min_length=20, max_length=128)
-    name: str = Field(min_length=1, max_length=80)
+    name: str | None = Field(default=None, max_length=80)
+    username: str | None = Field(default=None, max_length=64)
+    password: str = Field(max_length=128)
+
+
+class InviteCheck(BaseModel):
+    token: str = Field(min_length=20, max_length=128)
+
+
+class Credentials(BaseModel):
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=128)
 
 
 class Invite(BaseModel):
     role: Literal["admin", "analyst", "reviewer"]
     member_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    hours: int = Field(default=24, ge=1, le=168)
 
 
 class Change(BaseModel):
@@ -56,7 +125,10 @@ class Fixture(BaseModel):
 
 
 def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
+    if live and not os.getenv("SIEGE_ORIGIN"):
+        raise RuntimeError("SIEGE_ORIGIN must be set (for example https://docker.tailfec4f0.ts.net) before live mode starts.")
     engine, sessions = connect(url)
+    login_limit, invite_limit = Limiter(5, 15 * 60), Limiter(20, 10 * 60)
     coordinator = collect.ContextCoordinator(sessions)
     jobs = set()
 
@@ -67,6 +139,7 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
         with sessions.begin() as db:
             if db.get(Monitor, 1) is None:
                 db.add(Monitor(id=1))
+            purge(db)
             for case in db.scalars(select(Case).where(Case.job.is_not(None))):
                 case.job, case.job_expires = None, None
                 case.version += 1
@@ -94,7 +167,7 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             origin = request.headers.get("origin")
             expected = os.getenv("SIEGE_ORIGIN")
-            if (origin and expected and origin != expected) or request.headers.get("sec-fetch-site") == "cross-site":
+            if (expected and origin != expected) or request.headers.get("sec-fetch-site") == "cross-site":
                 return Response(status_code=403)
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
@@ -111,7 +184,39 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
         return member
 
     def member_view(member):
-        return {"id": member.id, "name": member.name, "role": member.role}
+        return {"id": member.id, "name": member.name, "role": member.role, "username": member.username,
+                "needs_credentials": member.password_hash is None}
+
+    def purge(db):
+        db.execute(delete(Token).where(Token.expires <= now()))
+
+    def record(db, actor, action, **detail):
+        db.add(AuthEvent(actor=actor, action=action, detail=detail))
+
+    def record_alone(actor, action, **detail):
+        with sessions.begin() as db:
+            record(db, actor, action, **detail)
+
+    def username_taken(db, username, member_id=None):
+        return db.scalar(select(Member.id).where(Member.username == username, Member.id != member_id).limit(1)) is not None
+
+    def start_session(db, member, response):
+        raw = secrets.token_urlsafe(32)
+        db.add(Token(hash=digest(raw), kind="session", expires=expires(days=7), member_id=member.id, created=now()))
+        response.set_cookie(COOKIE, raw, max_age=604800, httponly=True, secure=secure_cookies, samesite="strict")
+
+    def find_invite(db, token, lock=False):
+        """Return (row, role, returning member) for a usable invitation or bootstrap token, else None."""
+        row = db.get(Token, digest(token), with_for_update=lock)
+        if row and row.kind == "invite" and row.expires > now():
+            returning = db.get(Member, row.member_id, with_for_update=lock) if row.member_id else None
+            if row.member_id and (not returning or returning.active):
+                return None
+            return row, row.role, returning
+        if (bootstrap_token and secrets.compare_digest(token.encode(), bootstrap_token.encode())
+                and not db.scalar(select(Member.id).where(Member.role == "admin").limit(1))):
+            return None, "admin", None
+        return None
 
     @app.get(PREFIX + "/health")
     def health():
@@ -119,35 +224,97 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
             mon = db.get(Monitor, 1)
             return {"status": "ok", "monitor": mon.status, "checked": mon.checked}
 
+    @app.post(PREFIX + "/invite/check")
+    def check_invite(data: InviteCheck, request: Request):
+        ip = client_ip(request)
+        if invite_limit.blocked(ip):
+            raise HTTPException(429, TOO_MANY)
+        with sessions() as db:
+            found = find_invite(db, data.token)
+            if found:
+                row, role, returning = found
+                creator = db.get(Member, row.created_by) if row and row.created_by else None
+                return {"role": role, "expires": row.expires if row else None, "invited_by": creator.name if creator else None,
+                        "recovery": returning is not None, "name": returning.name if returning else None,
+                        "username": returning.username if returning else None}
+        invite_limit.fail(ip)
+        raise HTTPException(403, INVALID_INVITE)
+
     @app.post(PREFIX + "/join")
-    def join(data: Join, response: Response):
-        name = data.name.strip()
-        if not name:
-            raise HTTPException(422, "Enter your name.")
+    def join(data: Join, request: Request, response: Response):
+        ip = client_ip(request)
+        if invite_limit.blocked(ip):
+            raise HTTPException(429, TOO_MANY)
         with sessions.begin() as db:
             db.get(Monitor, 1, with_for_update=True)
-            row = db.get(Token, digest(data.token), with_for_update=True)
-            if row and row.kind == "invite" and row.expires > now():
-                role = row.role
-                returning = db.get(Member, row.member_id, with_for_update=True) if row.member_id else None
-                if row.member_id and (not returning or returning.active):
-                    raise HTTPException(403, "Recovery invitation is no longer valid.")
-                db.delete(row)
-            elif (bootstrap_token and secrets.compare_digest(data.token.encode(), bootstrap_token.encode())
-                  and not db.scalar(select(Member.id).where(Member.role == "admin").limit(1))):
-                role = "admin"
-                returning = None
-            else:
-                raise HTTPException(403, "Invitation is invalid, expired, or already used.")
-            member = returning or Member(name=name, role=role)
-            if returning:
-                member.active = True
-            else:
-                db.add(member)
-            db.flush()
-            raw = secrets.token_urlsafe(32)
-            db.add(Token(hash=digest(raw), kind="session", expires=expires(days=7), member_id=member.id))
-            response.set_cookie(COOKIE, raw, max_age=604800, httponly=True, secure=secure_cookies, samesite="strict")
+            purge(db)
+            found = find_invite(db, data.token, lock=True)
+            if found:
+                row, role, returning = found
+                if returning:
+                    name = returning.name
+                    username = returning.username or clean_username(data.username)
+                else:
+                    name = (data.name or "").strip()
+                    if not name:
+                        raise HTTPException(422, "Enter your name.")
+                    username = clean_username(data.username)
+                check_new_password(data.password, username)
+                if username_taken(db, username, returning.id if returning else None):
+                    raise HTTPException(409, "That username is taken.")
+                creator = db.get(Member, row.created_by) if row and row.created_by else None
+                if row:
+                    db.delete(row)
+                member = returning or Member(name=name, role=role)
+                if returning:
+                    member.active = True
+                else:
+                    db.add(member)
+                member.username, member.password_hash = username, hash_password(data.password)
+                db.flush()
+                start_session(db, member, response)
+                record(db, member.name, "Joined", role=role, username=username, recovery=returning is not None,
+                       invited_by=creator.name if creator else "Bootstrap" if row is None else None)
+                return member_view(member)
+        invite_limit.fail(ip)
+        record_alone("Unknown", "Join failed", ip=ip)
+        raise HTTPException(403, INVALID_INVITE)
+
+    @app.post(PREFIX + "/login")
+    def login(data: Credentials, request: Request, response: Response):
+        username = data.username.strip().lower()
+        key = (client_ip(request), username)
+        if login_limit.blocked(key):
+            raise HTTPException(429, TOO_MANY)
+        with sessions.begin() as db:
+            purge(db)
+            member = db.scalar(select(Member).where(Member.username == username)) if username else None
+            accepted = check_password(data.password, member.password_hash if member else None) and member.active
+            if accepted:
+                start_session(db, member, response)
+                record(db, member.name, "Signed in", username=username)
+        if not accepted:
+            login_limit.fail(key)
+            # Only name accounts that exist, so a password typed into the username box is never stored.
+            record_alone(member.name if member else "Unknown", "Sign-in failed",
+                         **({"username": username} if member else {}), ip=key[0])
+            raise HTTPException(401, "Username or password is incorrect.")
+        login_limit.clear(key)
+        return member_view(member)
+
+    @app.post(PREFIX + "/account/credentials")
+    def set_credentials(data: Credentials, request: Request):
+        with sessions.begin() as db:
+            db.get(Monitor, 1, with_for_update=True)
+            member = current(db, request)
+            if member.password_hash:
+                raise HTTPException(409, "Your username and password are already set.")
+            username = clean_username(data.username)
+            check_new_password(data.password, username)
+            if username_taken(db, username, member.id):
+                raise HTTPException(409, "That username is taken.")
+            member.username, member.password_hash = username, hash_password(data.password)
+            record(db, member.name, "Credentials set", username=username)
             return member_view(member)
 
     @app.get(PREFIX + "/me")
@@ -158,22 +325,54 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
     @app.post(PREFIX + "/logout")
     def logout(request: Request, response: Response):
         with sessions.begin() as db:
-            current(db, request)
+            member = current(db, request)
             db.delete(db.get(Token, digest(request.cookies[COOKIE])))
+            record(db, member.name, "Signed out")
         response.delete_cookie(COOKIE, secure=secure_cookies, httponly=True, samesite="strict")
         return {"ok": True}
 
     @app.post(PREFIX + "/invites")
     def invite(data: Invite, request: Request):
         with sessions.begin() as db:
-            current(db, request, ("admin",))
+            admin = current(db, request, ("admin",))
+            recovering = None
             if data.member_id:
-                member = db.get(Member, data.member_id)
-                if not member or member.active or member.role != data.role:
+                recovering = db.get(Member, data.member_id)
+                if not recovering or recovering.active or recovering.role != data.role:
                     raise HTTPException(409, "Select a revoked member to recover.")
-            raw = secrets.token_urlsafe(32)
-            db.add(Token(hash=digest(raw), kind="invite", role=data.role, expires=expires(hours=24), member_id=data.member_id))
-            return {"token": raw}
+            raw, until = secrets.token_urlsafe(32), expires(hours=data.hours)
+            db.add(Token(hash=digest(raw), kind="invite", role=data.role, expires=until, member_id=data.member_id,
+                         created_by=admin.id, created=now()))
+            record(db, admin.name, "Invite created", role=data.role, hours=data.hours,
+                   recovery_for=recovering.name if recovering else None)
+            return {"token": raw, "expires": until}
+
+    @app.get(PREFIX + "/invites")
+    def pending_invites(request: Request):
+        with sessions() as db:
+            current(db, request, ("admin",))
+            rows = db.scalars(select(Token).where(Token.kind == "invite", Token.expires > now()).order_by(Token.expires))
+            names = {m.id: m.name for m in db.scalars(select(Member))}
+            return [{"id": row.hash, "role": row.role, "expires": row.expires, "created": row.created,
+                     "created_by": names.get(row.created_by), "recovery_for": names.get(row.member_id)} for row in rows]
+
+    @app.post(PREFIX + "/invites/{invite_id}/revoke")
+    def revoke_invite(invite_id: str, request: Request):
+        with sessions.begin() as db:
+            admin = current(db, request, ("admin",))
+            row = db.get(Token, invite_id, with_for_update=True)
+            if not row or row.kind != "invite":
+                raise HTTPException(404, "Invitation is unavailable.")
+            db.delete(row)
+            record(db, admin.name, "Invite revoked", role=row.role)
+        return {"ok": True}
+
+    @app.get(PREFIX + "/audit")
+    def audit(request: Request):
+        with sessions() as db:
+            current(db, request, ("admin",))
+            rows = db.scalars(select(AuthEvent).order_by(AuthEvent.at.desc(), AuthEvent.id.desc()).limit(100))
+            return [{"at": e.at, "actor": e.actor, "action": e.action, "detail": e.detail} for e in rows]
 
     @app.get(PREFIX + "/team")
     def team(request: Request):
@@ -184,13 +383,20 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
     @app.post(PREFIX + "/team/{member_id}/revoke")
     def revoke(member_id: str, request: Request):
         with sessions.begin() as db:
-            current(db, request, ("admin",))
+            db.get(Monitor, 1, with_for_update=True)
+            admin = current(db, request, ("admin",))
             member = db.get(Member, member_id, with_for_update=True)
-            if not member or member.role == "admin":
+            if not member:
                 raise HTTPException(404, "Member is unavailable.")
+            if member.id == admin.id:
+                raise HTTPException(409, "You can't revoke yourself. Ask another admin, or sign out.")
+            if member.role == "admin" and not db.scalar(select(func.count()).select_from(Member).where(
+                    Member.role == "admin", Member.active, Member.id != member.id)):
+                raise HTTPException(409, "Fortress needs at least one active admin.")
             member.active = False
             for token in db.scalars(select(Token).where(Token.member_id == member.id)):
                 db.delete(token)
+            record(db, admin.name, "Member revoked", member=member.name, role=member.role)
         return {"ok": True}
 
     @app.get(PREFIX + "/agents")
