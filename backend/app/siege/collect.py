@@ -92,7 +92,7 @@ async def poll(sessions, coordinator=None):
             coordinator.schedule(case_id, reset_backoff=True)
         now_dt = datetime.fromisoformat(now())
         window_cutoff = (now_dt - timedelta(minutes=15)).isoformat(timespec="milliseconds")
-        recheck_cutoff = (now_dt - timedelta(seconds=20)).isoformat(timespec="milliseconds")
+        recheck_cutoff = (now_dt - timedelta(seconds=5)).isoformat(timespec="milliseconds")
         with sessions() as db:
             candidates = list(db.scalars(select(Case.id).where(
                 ~Case.synthetic,
