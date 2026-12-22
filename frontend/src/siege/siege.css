@@ -208,6 +208,11 @@ p{line-height:1.5;margin:.4rem 0}
 .info-copy:hover:not(:disabled){background:#1a385c;border-color:#78d6ff99;color:#e8f9ff}
 .draft-item{margin-bottom:.5rem}
 .draft-item p{margin:.2rem 0}
+.draft-items-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-top:.85rem}
+.draft-items-head h3{margin:0}
+.draft-bullet{position:relative;padding-left:.85rem}
+.draft-bullet::before{content:"\2022";position:absolute;left:.15rem;color:var(--accent);opacity:.85}
+.draft-bullet + .cites{margin-left:.85rem}
 dl{display:grid;grid-template-columns:1fr 1fr;gap:.65rem;margin:.75rem 0}
 dl .span-2{grid-column:1/-1}
 dt{color:var(--text-muted);font-size:.78rem}
@@ -241,7 +246,8 @@ small,.muted{color:var(--text-muted)}
 .cites button:hover:not(:disabled){background:#1a385c;border-color:#78d6ff99;color:#e8f9ff}
 
 label{display:flex;flex-direction:column;gap:.35rem;margin:.6rem 0;color:#dce7f7;font-weight:500}
-textarea{min-height:84px;resize:vertical;line-height:1.45}
+textarea{min-height:56px;resize:vertical;line-height:1.45}
+.auto-grow{min-height:52px;max-height:320px;resize:none;overflow-y:hidden}
 input,textarea,select{width:100%}
 select{padding:.48rem .65rem;cursor:pointer}
 input[readonly]{background:#0d1a2e;color:#d6e9ff}

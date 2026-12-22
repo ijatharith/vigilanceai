@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useRef, useState} from "react";
+import React, {useCallback, useEffect, useLayoutEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
 import {createScene} from "./scene";
 import {actionSound, createSound, draftReady} from "./sound";
@@ -155,6 +155,21 @@ async function writeClipboard(text) {
   }
 }
 
+function AutoTextarea({value, className, ...props}) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.overflowY = "hidden";
+    el.style.height = "auto";
+    const full = el.scrollHeight + (el.offsetHeight - el.clientHeight);
+    const cap = 320;
+    el.style.height = Math.min(full, cap) + "px";
+    el.style.overflowY = full > cap ? "auto" : "hidden";
+  }, [value]);
+  return <textarea ref={ref} rows={1} value={value} className={className ? "auto-grow " + className : "auto-grow"} {...props}/>;
+}
+
 function App() {
   const [session, setSession] = useState(undefined);
   const [snapshot, setSnapshot] = useState({endpoints:[], cases:[]});
@@ -183,6 +198,7 @@ function App() {
   const [copied, setCopied] = useState(false);
   const [agents, setAgents] = useState([]);
   const [edited, setEdited] = useState(null);
+  const [editingItems, setEditingItems] = useState(false);
   const [reason, setReason] = useState("");
   const [evidenceId, setEvidenceId] = useState(null);
   const [joinToken, setJoinToken] = useState(() => location.hash.slice(1));
@@ -323,11 +339,11 @@ function App() {
   }
   function closeCase() {
     detailRequest.current++; selectedId.current = null;
-    setSelected(null); setEdited(null); setReason(""); setDeleteReason(""); setOpenInfoId(null); setCopiedDocId(null); setError(""); scene.current?.focus(null);
+    setSelected(null); setEdited(null); setEditingItems(false); setReason(""); setDeleteReason(""); setOpenInfoId(null); setCopiedDocId(null); setError(""); scene.current?.focus(null);
   }
   async function openCase(id) {
     selectedId.current = id;
-    setView(null); setSelected(null); setTab("Overview"); setEvidenceId(null); setEdited(null); setReason(""); setDeleteReason(""); setOpenInfoId(null); setCopiedDocId(null); setError("");
+    setView(null); setSelected(null); setTab("Overview"); setEvidenceId(null); setEdited(null); setEditingItems(false); setReason(""); setDeleteReason(""); setOpenInfoId(null); setCopiedDocId(null); setError("");
     const data = await loadCase(id); if(data && selectedId.current===id) scene.current.focus(id);
   }
   async function copyDocId(id, doc) {
@@ -351,7 +367,7 @@ function App() {
         setRemoved(list=>[...list,result]); setTimeout(()=>setRemoved(list=>list.filter(c=>c.id!==id)),1400);
         setSnapshot(s=>({...s,cases:s.cases.filter(c=>c.id!==id)}));
         if(selectedId.current===id) closeCase();
-      } else if (result.id && selectedId.current===id) {setSelected(result); setEdited(null); setReason("");}
+      } else if (result.id && selectedId.current===id) {setSelected(result); setEdited(null); setEditingItems(false); setReason("");}
       else if (selectedId.current===id) await loadCase(id);
       await refresh();
     } catch(e) {sound.play("buzz"); setError(e.message); if(e.status===409&&selectedId.current===id) await loadCase(id);}
@@ -561,10 +577,13 @@ function App() {
   };
   const cite=(ids)=><span className="cites">{ids.map(id=><button key={id} className="mono" onClick={()=>{setEvidenceId(id);setTab("Evidence");}} aria-label={"Evidence "+shortId(id)}>{shortId(id)}</button>)}</span>;
   function draftItems(field) {
-    return draft[field].map((item,i)=><div key={i} className="draft-item">
-      {canEdit?<textarea aria-label={field+" "+(i+1)} value={edited?.[field]?.[i]??(item.text??item)} maxLength={1200} onChange={e=>editField(field,i,e.target.value)}/>:<p>{item.text??item}</p>}
-      {item.citations&&cite(item.citations)}
-    </div>);
+    return draft[field].map((item,i)=>{
+      const text=edited?.[field]?.[i]??(item.text??item);
+      return <div key={i} className="draft-item">
+        {canEdit&&editingItems?<AutoTextarea aria-label={field+" "+(i+1)} value={text} maxLength={1200} onChange={e=>editField(field,i,e.target.value)}/>:<p className="draft-bullet">{text}</p>}
+        {item.citations&&cite(item.citations)}
+      </div>;
+    });
   }
   const inviteUrl = invite ? location.origin + location.pathname + "#" + invite.token : "";
   const switchAuth = (next) => {setAuthMode(next); setInviteInfo(null); setError("");};
@@ -698,9 +717,13 @@ function App() {
             <p className="meta-line">Analyst: {selected.owner||"Unknown"} · Reviewer: {selected.reviewer||"Pending"}</p>
           </section>}
           {draft&&<section className="card"><h2>{draft.assessment}</h2><small className="meta-line">{draft.source==="nemotron"?"Nemotron assisted":"Offline playbook"} · <span className="mono">v{draft.playbook_version}</span></small>
-            {canEdit?<label>Draft summary<textarea value={edited?.summary??draft.summary} maxLength={1000} onChange={e=>setEdited({...edited,summary:e.target.value})}/></label>:<p>{draft.summary}</p>}
-            {draft.ai_summary&&<p className="muted">AI wording: {draft.ai_summary}</p>}
-            <h3>Observations</h3>{draftItems("observations")}
+            {canEdit?<label>Draft summary<AutoTextarea value={edited?.summary??draft.summary} maxLength={1000} onChange={e=>setEdited({...edited,summary:e.target.value})}/></label>:<p>{draft.summary}</p>}
+            {draft.ai_summary&&<div className="ai-suggest" role="note">
+              <div className="ai-suggest-head"><strong>AI wording</strong><span className="meta-line">Advisory only</span></div>
+              <p>{draft.ai_summary}</p>
+              {canEdit&&<button type="button" className="info-copy" onClick={()=>setEdited({...edited,summary:draft.ai_summary})}>Use AI wording</button>}
+            </div>}
+            <div className="draft-items-head"><h3>Observations</h3>{canEdit&&<button type="button" className="info-copy" onClick={()=>setEditingItems(v=>!v)}>{editingItems?"Done editing":"Edit items"}</button>}</div>{draftItems("observations")}
             <h3>Recommended next step</h3>{draftItems("recommendations")}
             <h3>Limits</h3>{draftItems("limitations")}
             {canEdit&&<div className="disposition-box">
@@ -719,17 +742,17 @@ function App() {
                 </select>
               </div>
               {dispHelp&&<p className="meta-line">{dispHelp}</p>}
-              <label>Disposition justification<textarea value={dispReason} maxLength={1200} placeholder="Cite observed evidence supporting this conclusion…" onChange={e=>setEdited({...edited,disposition_reason:e.target.value})}/></label>
+              <label>Disposition justification<AutoTextarea value={dispReason} maxLength={1200} placeholder="Cite observed evidence supporting this conclusion…" onChange={e=>setEdited({...edited,disposition_reason:e.target.value})}/></label>
               {dispValue==="possible_compromise"&&<>
                 <p className="notice warning" role="note">Closing a case in Fortress does not contain or remediate the host. Record who owns follow-up escalation.</p>
-                <label>Escalation hand-off note<textarea value={dispHandoff} maxLength={1200} placeholder="Escalation owner, ticket, or next verification step…" onChange={e=>setEdited({...edited,handoff_note:e.target.value})}/></label>
+                <label>Escalation hand-off note<AutoTextarea value={dispHandoff} maxLength={1200} placeholder="Escalation owner, ticket, or next verification step…" onChange={e=>setEdited({...edited,handoff_note:e.target.value})}/></label>
               </>}
               <div className="actions"><button disabled={busy||edited===null} onClick={()=>perform("save",{summary:draft.summary,...edited})}>Save draft</button><button className="primary" disabled={busy||edited!==null||selected.draft_pending} onClick={()=>perform("submit")}>Submit for review</button></div>
               {edited!==null&&<p className="meta-line">Save draft changes before submitting for review.</p>}
             </div>}
           </section>}
           {canReview&&["Awaiting Review","Approved"].includes(selected.status)&&<section className="card"><h2>Reviewer decision</h2>
-            <label>Reason<textarea value={reason} maxLength={1200} onChange={e=>setReason(e.target.value)}/></label>
+            <label>Reason<AutoTextarea value={reason} maxLength={1200} onChange={e=>setReason(e.target.value)}/></label>
             <div className="actions">{selected.status==="Approved"?<button className="primary" disabled={busy||!reason.trim()} onClick={()=>perform("resolve",{reason})}>Close &amp; resolve</button>:<>
             <button className="primary" disabled={busy||!reason.trim()} onClick={()=>perform("review",{reason,decision:"approve"})}>Approve draft</button>
             <button disabled={busy||!reason.trim()} onClick={()=>perform("review",{reason,decision:"revise"})}>Request changes</button></>}</div>
@@ -737,7 +760,7 @@ function App() {
           {session.role==="admin"&&(selected.synthetic?<div className="actions"><button className="danger" disabled={busy} onClick={()=>deleteDemoCase(selected.id)}>Delete demo case</button></div>:
           <section className="card danger-zone"><h2>Delete case</h2>
             <p className="meta-line">Removes this case, its evidence links and its timeline for everyone. The same Wazuh alerts won't reopen it. This can't be undone.</p>
-            <label>Reason for deleting<textarea value={deleteReason} maxLength={1200} onChange={e=>setDeleteReason(e.target.value)}/></label>
+            <label>Reason for deleting<AutoTextarea value={deleteReason} maxLength={1200} onChange={e=>setDeleteReason(e.target.value)}/></label>
             <div className="actions"><button className="danger" disabled={busy||!deleteReason.trim()} onClick={deleteCase}>Delete case permanently</button></div>
           </section>)}
         </>}
@@ -755,7 +778,7 @@ function App() {
           </section>}
           {selected.evidence.map(e=>{const info=ruleInfo(e.rule);return <article id={"evidence-"+e.id} key={e.id} className={"card "+(evidenceId===e.id?"highlight":"")}><h3>{e.kind} · <span className="mono">{shortId(e.id)}</span></h3><p className="meta-line"><span className="mono">{clock(e.at)}</span> · <button type="button" className="rule-link" onClick={()=>openRuleGuide(e.rule)} title="What does this rule mean?">Rule <span className="mono">{e.rule}</span> · {info.title}</button> · <span className="mono">L{e.level}</span></p><div className="evidence-ref-row"><small className="mono evidence-path">{e.index} / {e.document}</small><button type="button" className={"info-btn"+(openInfoId===e.id?" open":"")} aria-label="What is this Wazuh reference?" aria-expanded={openInfoId===e.id} title="What is this Wazuh reference?" onClick={()=>setOpenInfoId(openInfoId===e.id?null:e.id)}><Icon name="info" size={14}/></button></div>{openInfoId===e.id&&<div className="info-inline" role="note"><strong>Wazuh source reference (index / _id)</strong><p>Daily Wazuh index and unique document <span className="mono">_id</span>. Search this ID in Wazuh Dashboard to inspect the original raw alert.</p>{snapshot.wazuh?.note&&<p className="meta-line">{snapshot.wazuh.note}</p>}<div className="info-actions"><button type="button" className="info-copy" onClick={()=>copyDocId(e.id,e.document)}>{copiedDocId===e.id?"Copied _id":"Copy _id"}</button>{snapshot.wazuh?.url&&<a className="info-copy" href={snapshot.wazuh.url} target="_blank" rel="noopener noreferrer">Open Wazuh <Icon name="external" size={12}/></a>}</div></div>}</article>;})}</>}
         {tab==="Timeline"&&<>{selected.activity.map((a,i)=><article className="card" key={i}><h3>{a.action}</h3><p className="meta-line">{a.actor} · <span className="mono">{clock(a.at)}</span></p>{a.detail.reason&&<p>{a.detail.reason}</p>}{a.detail.revision&&<p>{a.detail.revision.summary}</p>}</article>)}
-          {selected.status!=="Resolved"&&<form onSubmit={e=>{e.preventDefault();perform("comment",{reason});}}><label>Comment<textarea value={reason} maxLength={1200} onChange={e=>setReason(e.target.value)} required/></label><button disabled={busy||!reason.trim()}>Add comment</button></form>}</>}
+          {selected.status!=="Resolved"&&<form onSubmit={e=>{e.preventDefault();perform("comment",{reason});}}><label>Comment<AutoTextarea value={reason} maxLength={1200} onChange={e=>setReason(e.target.value)} required/></label><button disabled={busy||!reason.trim()}>Add comment</button></form>}</>}
       </div>
     </aside>}
     {session&&view&&<div className="dialog-back"><section className="dialog glass" aria-label={view==="cases"?"Case list":"Team and setup"}>
