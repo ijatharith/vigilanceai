@@ -1642,9 +1642,22 @@ export function createScene(canvas, onPositions) {
 
       if (isCaged) {
         // STRICT 3-LAYER IRON CONTAINMENT CAGE (ZERO CLIPPING)
-        const rattle = vs.rattleTimer > 0 ? Math.round(Math.sin(frameTick * 1.5) * 2) : 0;
-        const cageCx = Math.round(vs.x + rattle);
-        const cageFloorY = Math.round(vs.y + 6 - (1 - vs.cageDrop) * 140);
+        let rattleX = 0;
+        let rattleY = 0;
+        if (!state.motionPaused) {
+          if (vs.rattleTimer > 0) {
+            rattleX = Math.round(Math.sin(frameTick * 1.65) * 3);
+            rattleY = Math.abs(Math.cos(frameTick * 1.65)) > 0.65 ? -1 : 0;
+          } else if (c.status === STATUS.REVISION) {
+            const cycle = (frameTick + Math.round(vs.x) * 3) % 88;
+            if (cycle < 26) {
+              rattleX = Math.round(Math.sin(frameTick * 1.45) * 2.4);
+              rattleY = Math.abs(Math.cos(frameTick * 1.45)) > 0.7 ? -1 : 0;
+            }
+          }
+        }
+        const cageCx = Math.round(vs.x + rattleX);
+        const cageFloorY = Math.round(vs.y + 6 + rattleY - (1 - vs.cageDrop) * 140);
         const cageFloorTopY = cageFloorY - 6;
 
         // Layer 1: Back bars, interior shadow & floor plinth
