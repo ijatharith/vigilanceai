@@ -32,10 +32,12 @@ class ModelManager:
     def assignment(self, agent_id: str) -> tuple[str, str]:
         return self.store.get_assignment(agent_id)
 
-    def assign(self, agent_id: str, provider: str, model_id: str) -> None:
+    def assign(self, agent_id: str, provider: str, model_id: str, *, allow_internal_offline: bool = False) -> None:
         if agent_id not in {"orchestrator", "triage", "malware", "hunter"}:
             raise ValueError("unknown agent")
         if provider == "offline":
+            if not allow_internal_offline:
+                raise ValueError("Only NVIDIA NIM and DeepSeek are supported in user-facing settings.")
             if model_id != "deterministic-readonly-v1":
                 raise ValueError("unsupported offline model")
         else:

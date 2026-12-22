@@ -88,8 +88,12 @@ class VigilAgentsClient:
                 "report_unavailable": "The investigation ended without a report.",
                 "idempotency_conflict": "This alert was already submitted with different content.",
                 "case_running": "A queued or running investigation cannot be deleted.",
-                "credential_rejected": "The provider rejected the API key or its model catalog could not be loaded.",
-                "model_catalog_unavailable": "The provider model catalog is unavailable.",
+                "credential_rejected": str(
+                    detail_obj.get("message") or "The provider rejected the API key or its model catalog could not be loaded."
+                ),
+                "model_catalog_unavailable": str(
+                    detail_obj.get("message") or "The provider model catalog is unavailable."
+                ),
                 "model_probe_failed": str(detail_obj.get("message") or "The model capability probe failed."),
             }.get(detail, "The request conflicts with the investigation's current state.")
             raise AgentsServiceError(detail.upper() if detail else "CONFLICT", msg, 409)
@@ -102,6 +106,12 @@ class VigilAgentsClient:
             raise AgentsServiceError(code, message, 422)
         if 300 <= resp.status_code < 400:
             raise AgentsServiceError("AGENTS_REDIRECT_REFUSED", "The agents service tried to redirect; refused.")
+        if resp.status_code == 503:
+            detail = _detail(resp)
+            if detail.get("code") or detail.get("message"):
+                code = str(detail.get("code") or "AGENTS_UNAVAILABLE").upper()
+                message = str(detail.get("message") or "The agents service is unavailable.")
+                raise AgentsServiceError(code, message, 503)
         raise AgentsServiceError("AGENTS_ERROR", f"The agents service failed ({resp.status_code}).")
 
     async def health(self) -> dict:
@@ -131,12 +141,14 @@ class VigilAgentsClient:
         if not re.fullmatch(r"[a-z0-9_-]{2,50}", provider_id):
             raise AgentsServiceError("INVALID_PROVIDER", "Invalid model provider.", 422)
         suffix = "?refresh=true" if refresh else ""
-        return self._check(await self._request("GET", f"/api/v1/providers/{provider_id}/models{suffix}"))
+        return self._check(await self._request("GET", f"/api/v1/providers/{provider_id}/models{suffix}", timeout=30.0))
 
     async def configure_provider(self, provider_id: str, api_key: str) -> dict:
         if not re.fullmatch(r"[a-z0-9_-]{2,50}", provider_id):
             raise AgentsServiceError("INVALID_PROVIDER", "Invalid model provider.", 422)
-        return self._check(await self._request("PUT", f"/api/v1/providers/{provider_id}/credential", json={"api_key": api_key}))
+        return self._check(
+            await self._request("PUT", f"/api/v1/providers/{provider_id}/credential", json={"api_key": api_key}, timeout=30.0)
+        )
 
     async def remove_provider_credential(self, provider_id: str) -> dict:
         if not re.fullmatch(r"[a-z0-9_-]{2,50}", provider_id):

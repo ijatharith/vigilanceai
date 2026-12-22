@@ -221,32 +221,77 @@ async def test_provider_settings_and_synthetic_only_mock_flow(tmp_path: Path):
     client = TestClient(create_app(reg))
     headers = {"Authorization": "Bearer test-token"}
 
-    # Providers & offline models
+    # Providers: ONLY nvidia (preferred) and deepseek; no offline/openai/openrouter
     prov = client.get("/api/v1/providers", headers=headers)
     assert prov.status_code == 200
-    assert prov.json()["offline"]["provider_id"] == "offline"
-    assert client.get("/api/v1/providers/offline/models", headers=headers).status_code == 200
-    assert client.get("/api/v1/providers/unknown/models", headers=headers).status_code == 404
+    prov_body = prov.json()
+    assert "offline" not in prov_body
+    prov_ids = [p["provider_id"] for p in prov_body["providers"]]
+    assert prov_ids == ["nvidia", "deepseek"]
+    assert prov_body["providers"][0]["preferred"] is True
+    assert prov_body["providers"][0]["recommended_models"]["orchestrator"] == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert prov_body["providers"][1]["preferred"] is False
+
+    for unsupported in ("offline", "openai", "openrouter", "unknown"):
+        assert client.get(f"/api/v1/providers/{unsupported}/models", headers=headers).status_code == 404
+        assert client.put(f"/api/v1/providers/{unsupported}/credential", json={"api_key": "sk-fake-12345678"}, headers=headers).status_code == 404
+        assert client.put("/api/v1/agents/triage/model", json={"provider": unsupported, "model_id": "x"}, headers=headers).status_code == 422
 
     # Invalid assignments rejected
-    assert client.put("/api/v1/agents/unknown/model", json={"provider": "offline", "model_id": "deterministic-readonly-v1"}, headers=headers).status_code == 422
-    assert client.put("/api/v1/agents/triage/model", json={"provider": "offline", "model_id": "bad-model"}, headers=headers).status_code == 422
-    assert client.put("/api/v1/agents/triage/model", json={"provider": "openai", "model_id": "gpt-4o-mini"}, headers=headers).status_code == 422
+    assert client.put("/api/v1/agents/unknown/model", json={"provider": "nvidia", "model_id": "x"}, headers=headers).status_code == 422
+    assert client.put("/api/v1/agents/triage/model", json={"provider": "nvidia", "model_id": "m"}, headers=headers).status_code == 422
 
-    # Configure OpenAI via MockTransport (zero external network)
-    def catalog_handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.host == "api.openai.com"
-        return httpx.Response(200, json={"data": [{"id": "gpt-4o-mini", "name": "GPT-4o mini"}]})
+    # Configure NVIDIA & DeepSeek independently via MockTransport (zero external network)
+    async def configure_mock(pid: str, key: str, host: str, models_json: list[dict[str, str]]):
+        def h(request: httpx.Request) -> httpx.Response:
+            assert request.url.host == host
+            return httpx.Response(200, json={"data": models_json})
+        return await reg.dependencies.model_manager.configure_provider(pid, key, transport=httpx.MockTransport(h))
 
-    models, stale = await reg.dependencies.model_manager.configure_provider(
-        "openai", "sk-fake-test-key-1234", transport=httpx.MockTransport(catalog_handler)
+    nv_models, nv_stale = await configure_mock(
+        "nvidia",
+        "nvapi-fake-test-key-1234",
+        "integrate.api.nvidia.com",
+        [{"id": "nvidia/nemotron-3-ultra-550b-a55b", "name": "Nemotron 3 Ultra 550B"}],
     )
-    assert not stale and models[0].model_id == "gpt-4o-mini"
+    ds_models, ds_stale = await configure_mock(
+        "deepseek",
+        "sk-fake-deepseek-key-1234",
+        "api.deepseek.com",
+        [{"id": "deepseek-chat", "name": "DeepSeek Chat"}],
+    )
+    assert not nv_stale and nv_models[0].model_id == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert not ds_stale and ds_models[0].model_id == "deepseek-chat"
 
-    assign = client.put("/api/v1/agents/triage/model", json={"provider": "openai", "model_id": "gpt-4o-mini"}, headers=headers)
-    assert assign.status_code == 200
+    assert client.put("/api/v1/agents/orchestrator/model", json={"provider": "nvidia", "model_id": "nvidia/nemotron-3-ultra-550b-a55b"}, headers=headers).status_code == 200
+    assert client.put("/api/v1/agents/triage/model", json={"provider": "deepseek", "model_id": "deepseek-chat"}, headers=headers).status_code == 200
+    listed = {a["agent_id"]: (a["provider"], a["model_id"]) for a in client.get("/api/v1/agents", headers=headers).json()["agents"]}
+    assert listed["orchestrator"] == ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b")
+    assert listed["triage"] == ("deepseek", "deepseek-chat")
+    assert listed["malware"][0] == "offline"  # unassigned internal default still preserved
 
-    # Synthetic-only + mock allows tracked fixture with MockTransport adapter
+    # Clear error messages for 401/402/404/429 without fallback across both providers
+    from vigil.llm.adapter import OpenAICompatibleAdapter, ProviderInferenceError
+    from vigil.llm.provider_registry import get_provider
+    for status_code, body_json, substr in (
+        (401, {"error": "invalid api key"}, "credential"),
+        (402, {"error": "insufficient balance"}, "balance"),
+        (404, {"error": "model not found"}, "unavailable"),
+        (429, {"error": "quota exceeded"}, "quota"),
+        (429, {"error": "too many requests"}, "rate limit"),
+    ):
+        err_adapter = OpenAICompatibleAdapter(
+            get_provider("deepseek"),
+            "deepseek-chat",
+            "sk-fake",
+            transport=httpx.MockTransport(lambda _r, sc=status_code, b=body_json: httpx.Response(sc, json=b)),
+            egress_authorized=True,
+        )
+        with pytest.raises(ProviderInferenceError) as exc:
+            await err_adapter.complete(messages=[{"role": "user", "content": "hi"}], tools=[])
+        assert substr in str(exc.value).lower()
+
+    # Synthetic-only + mock allows tracked fixture with MockTransport adapter on DeepSeek too
     ssh_payload = json.loads((FIXTURES_DIR / "alerts" / "ssh_bruteforce.json").read_text(encoding="utf-8"))
     alert = AlertEnvelope.from_payload(ssh_payload, source="fixture")
     adapter = reg.dependencies.model_manager.adapter_for("triage", alert=alert)
@@ -257,6 +302,7 @@ async def test_provider_settings_and_synthetic_only_mock_flow(tmp_path: Path):
     def llm_handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
+        assert request.url.host == "api.deepseek.com"
         if calls == 1:
             return httpx.Response(200, json={
                 "choices": [{
@@ -293,8 +339,8 @@ async def test_provider_settings_and_synthetic_only_mock_flow(tmp_path: Path):
             agent_id="triage",
             run_id="run-synth-1",
             scope=alert.asset_scope,
-            model_provider="openai",
-            model_id="gpt-4o-mini",
+            model_provider="deepseek",
+            model_id="deepseek-chat",
             purpose="test",
             memory=[],
         ),

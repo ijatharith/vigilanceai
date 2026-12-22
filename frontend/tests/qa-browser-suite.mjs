@@ -358,8 +358,32 @@ function makeMockState() {
   ];
 
   const providerState = {
-    nvidia: { provider_id: "nvidia", display_name: "NVIDIA NIM", configured: false, models: [{ model_id: "nvidia/nemotron-3.5-lightning-30b-a3b", display_name: "Nemotron 3.5 Lightning 30B" }] },
-    openrouter: { provider_id: "openrouter", display_name: "OpenRouter", configured: false, models: [{ model_id: "openai/gpt-4o-mini", display_name: "GPT-4o Mini" }] },
+    nvidia: {
+      provider_id: "nvidia",
+      display_name: "NVIDIA NIM",
+      configured: false,
+      preferred: true,
+      recommended_models: {
+        orchestrator: "nvidia/nemotron-3-ultra-550b-a55b",
+        triage: "nvidia/nemotron-3.5-lightning-30b-a3b",
+        malware: "nvidia/nemotron-3.5-lightning-30b-a3b",
+        hunter: "nvidia/nemotron-3.5-lightning-30b-a3b",
+      },
+      models: [
+        { model_id: "nvidia/nemotron-3-ultra-550b-a55b", display_name: "Nemotron 3 Ultra 550B" },
+        { model_id: "nvidia/nemotron-3.5-lightning-30b-a3b", display_name: "Nemotron 3.5 Lightning 30B" },
+      ],
+    },
+    deepseek: {
+      provider_id: "deepseek",
+      display_name: "DeepSeek",
+      configured: false,
+      preferred: false,
+      models: [
+        { model_id: "deepseek-chat", display_name: "DeepSeek Chat" },
+        { model_id: "deepseek-reasoner", display_name: "DeepSeek Reasoner" },
+      ],
+    },
   };
 
   const auditLogs = [
@@ -379,6 +403,8 @@ function makeMockState() {
     soarRequests,
     aiAgents,
     providerState,
+    cloudEgressMode: "disabled",
+    failModelsOnce: false,
     auditLogs,
     nextCaseSeq: 1,
     nextReqSeq: 4,
@@ -437,7 +463,7 @@ function startServer(state) {
               database: { name: "database", status: "connected", latency_ms: 4, message: "Reachable.", detail: {} },
               wazuh_manager: { name: "wazuh_manager", status: "connected", latency_ms: 12, message: "Reachable.", detail: {} },
               wazuh_indexer: { name: "wazuh_indexer", status: "connected", latency_ms: 15, message: "Reachable.", detail: {} },
-              vigil_agents: { name: "vigil_agents", status: "connected", latency_ms: 8, message: "Reachable.", detail: { connector_mode: "wazuh", cloud_egress_mode: "disabled" } },
+              vigil_agents: { name: "vigil_agents", status: "connected", latency_ms: 8, message: "Reachable.", detail: { connector_mode: "wazuh", cloud_egress_mode: state.cloudEgressMode } },
               n8n: { name: "n8n", status: "connected", latency_ms: 6, message: "Reachable.", detail: { dry_run: true } },
             },
           },
@@ -557,7 +583,7 @@ function startServer(state) {
       }
 
       if (apiPath === "/ai/health") {
-        return sendJson(res, 200, { success: true, data: { status: "ready", connector_mode: "wazuh", cloud_egress_mode: "disabled" } });
+        return sendJson(res, 200, { success: true, data: { status: "ready", connector_mode: "wazuh", cloud_egress_mode: state.cloudEgressMode } });
       }
 
       if (apiPath === "/ai/agents") {
@@ -568,19 +594,28 @@ function startServer(state) {
         return sendJson(res, 200, {
           success: true,
           data: {
-            offline: { provider_id: "offline", display_name: "Offline (deterministic)", configured: true, models: [{ model_id: "deterministic-readonly-v1", display_name: "Deterministic Read-Only v1" }] },
-            providers: Object.values(state.providerState).map(({ provider_id, display_name, configured }) => ({ provider_id, display_name, configured })),
+            providers: Object.values(state.providerState).map(({ provider_id, display_name, configured, preferred, recommended_models }) => ({
+              provider_id,
+              display_name,
+              configured,
+              preferred,
+              ...(recommended_models ? { recommended_models } : {}),
+            })),
           },
         });
       }
 
       if (apiPath.startsWith("/ai/providers/") && apiPath.endsWith("/models")) {
         const pid = apiPath.split("/")[3];
-        if (pid === "offline") {
-          return sendJson(res, 200, { success: true, data: { provider_id: "offline", models: [{ model_id: "deterministic-readonly-v1", display_name: "Deterministic Read-Only v1" }], stale: false } });
-        }
         const prov = state.providerState[pid];
-        return sendJson(res, 200, { success: true, data: { provider_id: pid, models: prov?.models ?? [], stale: false } });
+        if (!prov) {
+          return sendJson(res, 404, { success: false, error: { code: "provider_not_found", message: "Unsupported provider" } });
+        }
+        if (state.failModelsOnce) {
+          state.failModelsOnce = false;
+          return sendJson(res, 409, { success: false, error: { code: "MODEL_CATALOG_UNAVAILABLE", message: "provider rate limit reached; retry later" } });
+        }
+        return sendJson(res, 200, { success: true, data: { provider_id: pid, models: prov.models, stale: false } });
       }
 
       if (apiPath.startsWith("/ai/providers/") && apiPath.endsWith("/credential")) {
@@ -607,7 +642,7 @@ function startServer(state) {
       }
 
       if (apiPath.startsWith("/ai/agents/") && apiPath.endsWith("/model/probe") && method === "POST") {
-        return sendJson(res, 200, { success: true, data: { capability: "not_applicable" } });
+        return sendJson(res, 200, { success: true, data: { capability: "supported" } });
       }
 
       if (apiPath === "/ai/investigations" && method === "GET") {
@@ -1370,17 +1405,15 @@ async function runMockSuite(cdp, baseUrl, state, trackers) {
     })()`);
     await waitFor(cdp, `document.body.innerText.includes("match these filters") || document.body.innerText.includes("Clear")`);
 
-    // Settings tabs & model card workflow (connect key, save assignment, probe, remove key)
+    // Settings tabs & model card workflow (NVIDIA preferred + DeepSeek only, key replace preserves model & clears catalog error, egress disabled policy vs synthetic_only probe)
     await goto(cdp, `${baseUrl}/settings`);
     await waitFor(cdp, `document.body.innerText.includes("Wazuh Manager")`);
     await clickByText(cdp, '[role="tab"]', "AI models");
+    await waitFor(cdp, `document.body.innerText.includes("Cloud inference disabled by server privacy policy")`);
     await waitFor(cdp, `document.querySelector("select")`);
-    await cdp.eval(`(() => {
-      const sel = document.querySelector("select");
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
-      setter.call(sel, "nvidia");
-      sel.dispatchEvent(new Event("change", { bubbles: true }));
-    })()`);
+    const providerOptions = await cdp.eval(`(() => [...document.querySelector("select").options].map((o) => ({ value: o.value, text: o.textContent })))()`);
+    assert.deepEqual(providerOptions.map((o) => o.value), ["nvidia", "deepseek"]);
+    assert.ok(providerOptions[0].text.includes("preferred"));
     await waitFor(cdp, `document.querySelector('input[type="password"]')`);
     await cdp.eval(`(() => {
       const inp = document.querySelector('input[type="password"]');
@@ -1392,8 +1425,59 @@ async function runMockSuite(cdp, baseUrl, state, trackers) {
     await waitFor(cdp, `document.body.innerText.includes("Provider connected")`);
     await clickByText(cdp, "button", "4. Save assignment");
     await waitFor(cdp, `document.body.innerText.includes("model updated")`);
+    // Verify Test saved model is disabled while cloud_egress_mode === "disabled".
+    const probeDisabledWhenBlocked = await cdp.eval(`(() => {
+      const btn = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Test saved model"));
+      return !!btn?.disabled;
+    })()`);
+    assert.equal(probeDisabledWhenBlocked, true, "Test saved model must be disabled when cloud egress is disabled");
+    // Simulate a failed model catalog fetch, then recover via Replace key without clobbering the saved model.
+    state.failModelsOnce = true;
+    await clickByText(cdp, "button", "Refresh models");
+    await waitFor(cdp, `document.body.innerText.includes("Model catalog unavailable")`);
+    await waitFor(cdp, `document.body.innerText.includes("provider rate limit reached; retry later")`);
+    await cdp.eval(`(() => {
+      const inp = document.querySelector('input[type="password"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(inp, "nvapi-fake-replacement-key-67890");
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await clickByText(cdp, "button", "Replace key");
+    await waitFor(cdp, `document.body.innerText.includes("Provider key replaced")`);
+    await waitFor(cdp, `!document.body.innerText.includes("Model catalog unavailable")`);
+    const savedBadgeIntact = await cdp.eval(`document.querySelectorAll("select")[1]?.value === "nvidia/nemotron-3-ultra-550b-a55b"`);
+    assert.equal(savedBadgeIntact, true, "Replacing API key must preserve currently saved model selection");
+    // Authorize synthetic_only egress and confirm Test saved model becomes enabled & succeeds.
+    state.cloudEgressMode = "synthetic_only";
+    await clickByText(cdp, "button", "Recheck connections");
+    await waitFor(cdp, `!document.body.innerText.includes("Cloud inference disabled by server privacy policy")`);
+    await waitFor(cdp, `(() => {
+      const btn = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Test saved model"));
+      return !!btn && !btn.disabled;
+    })()`);
     await clickByText(cdp, "button", "Test saved model");
     await waitFor(cdp, `document.body.innerText.includes("Capability check finished")`);
+    state.cloudEgressMode = "disabled";
+    // Connect DeepSeek independently on the second card (triage) without resetting orchestrator
+    await cdp.eval(`(() => {
+      const selects = [...document.querySelectorAll("select")].filter((s) => [...s.options].some((o) => o.value === "deepseek"));
+      const sel = selects[1];
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
+      setter.call(sel, "deepseek");
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.eval(`(() => {
+      const inputs = [...document.querySelectorAll('input[type="password"]')];
+      const inp = inputs[1];
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(inp, "sk-fake-deepseek-credential-12345");
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await cdp.eval(`(() => {
+      const btns = [...document.querySelectorAll("button")].filter((b) => b.textContent.includes("Connect & load"));
+      btns[btns.length - 1].click();
+    })()`);
+    await waitFor(cdp, `document.body.innerText.includes("Provider connected")`);
     await clickByText(cdp, "button", "Remove UI key");
     await waitFor(cdp, `document.body.innerText.includes("UI credential removed")`);
     await clickByText(cdp, '[role="tab"]', "Security");

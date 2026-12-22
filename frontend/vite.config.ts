@@ -10,6 +10,7 @@ export default defineConfig(({ mode }) => {
   const target = env.VIGILANCE_API_URL || "http://127.0.0.1:8000";
   return {
     plugins: [react(), tailwindcss()],
+    build: { rollupOptions: { input: { dashboard: "index.html", siege: "siege.html" } } },
     server: {
       port: 5173,
       proxy: { "/api": { target, changeOrigin: true } },

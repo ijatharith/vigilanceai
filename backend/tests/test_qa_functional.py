@@ -18,7 +18,7 @@ from app.core.config import _csv, settings
 from app.database.connection import Base, get_db
 from app.database.models import Alert, AuditEvent, InvestigationCase, ResponseRequest
 from app.integrations import indexer as indexer_mod
-from app.integrations.vigil_agents import AgentsServiceError
+from app.integrations.vigil_agents import AgentsServiceError, VigilAgentsClient
 from app.main import app
 
 
@@ -480,11 +480,15 @@ def test_investigations_submission_lifecycle_review_report_and_delete(monkeypatc
 def test_ai_settings_validation_error_states_and_audit_logging(monkeypatch):
     client, _ = _make_client()
     try:
-        # Invalid provider & short key rejected at FastAPI boundary
+        # Invalid / unsupported providers & short key rejected at FastAPI boundary
         assert client.put("/api/v1/ai/providers/unknown/credential", json={"api_key": "sk-12345678"}).status_code == 422
+        assert client.put("/api/v1/ai/providers/openai/credential", json={"api_key": "sk-12345678"}).status_code == 422
+        assert client.put("/api/v1/ai/providers/openrouter/credential", json={"api_key": "sk-12345678"}).status_code == 422
         assert client.put("/api/v1/ai/providers/nvidia/credential", json={"api_key": "short"}).status_code == 422
-        assert client.put("/api/v1/ai/agents/invalid/model", json={"provider": "offline", "model_id": "deterministic-readonly-v1"}).status_code == 422
-        assert client.put("/api/v1/ai/agents/triage/model", json={"provider": "offline", "model_id": "bad\x00id"}).status_code == 422
+        assert client.put("/api/v1/ai/agents/invalid/model", json={"provider": "nvidia", "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b"}).status_code == 422
+        assert client.put("/api/v1/ai/agents/triage/model", json={"provider": "offline", "model_id": "deterministic-readonly-v1"}).status_code == 422
+        assert client.put("/api/v1/ai/agents/triage/model", json={"provider": "openai", "model_id": "gpt-4o-mini"}).status_code == 422
+        assert client.put("/api/v1/ai/agents/triage/model", json={"provider": "nvidia", "model_id": "bad\x00id"}).status_code == 422
 
         # Upstream credential rejection & privacy-gate probe block
         monkeypatch.setattr(
@@ -503,14 +507,17 @@ def test_ai_settings_validation_error_states_and_audit_logging(monkeypatch):
         assert r_probe.status_code == 409
         assert r_probe.json()["error"]["code"] == "MODEL_PROBE_FAILED"
 
-        # Successful model assignment
+        # Successful independent model assignment for NVIDIA and DeepSeek
         monkeypatch.setattr(
             ai_settings.vigil_agents,
             "assign_model",
-            AsyncMock(return_value={"agent_id": "triage", "provider": "offline", "model_id": "deterministic-readonly-v1"}),
+            AsyncMock(side_effect=[
+                {"agent_id": "orchestrator", "provider": "nvidia", "model_id": "nvidia/nemotron-3-ultra-550b-a55b"},
+                {"agent_id": "triage", "provider": "deepseek", "model_id": "deepseek-chat"},
+            ]),
         )
-        r_assign = client.put("/api/v1/ai/agents/triage/model", json={"provider": "offline", "model_id": "deterministic-readonly-v1"})
-        assert r_assign.status_code == 200
+        assert client.put("/api/v1/ai/agents/orchestrator/model", json={"provider": "nvidia", "model_id": "nvidia/nemotron-3-ultra-550b-a55b"}).status_code == 200
+        assert client.put("/api/v1/ai/agents/triage/model", json={"provider": "deepseek", "model_id": "deepseek-chat"}).status_code == 200
 
         # Audit logs never contain raw API key and are append-only (no write routes)
         audits = client.get("/api/v1/audit-logs")
@@ -531,3 +538,44 @@ def test_config_csv_falls_back_to_default_when_env_empty(monkeypatch):
     assert _csv("SOAR_PROTECTED_IPS", "192.168.0.0/24,100.64.0.0/10") == ["10.0.0.0/8"]
     monkeypatch.setenv("SOAR_ALLOWED_AGENTS", "")
     assert _csv("SOAR_ALLOWED_AGENTS", "") == []
+
+
+async def _run_client_checks():
+    import pytest
+
+    seen_timeouts: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_timeouts.append({"path": request.url.path, "timeout": request.extensions.get("timeout")})
+        if request.url.path == "/api/v1/providers/nvidia/credential":
+            if request.method == "PUT":
+                return httpx.Response(409, json={"detail": {"code": "credential_rejected", "message": "provider rejected the API key"}})
+            return httpx.Response(503, json={"detail": {"code": "credential_storage_error", "message": "Unable to persist provider credentials on the server."}})
+        if request.url.path == "/api/v1/providers/nvidia/models":
+            return httpx.Response(409, json={"detail": {"code": "model_catalog_unavailable", "message": "provider rate limit reached; retry later"}})
+        return httpx.Response(500, json={})
+
+    client = VigilAgentsClient("http://127.0.0.1:8100", "test-token", transport=httpx.MockTransport(handler))
+    with pytest.raises(AgentsServiceError) as exc_cred:
+        await client.configure_provider("nvidia", "nvapi-fake-test")
+    assert exc_cred.value.code == "CREDENTIAL_REJECTED"
+    assert exc_cred.value.message == "provider rejected the API key"
+
+    with pytest.raises(AgentsServiceError) as exc_cat:
+        await client.models("nvidia", refresh=True)
+    assert exc_cat.value.code == "MODEL_CATALOG_UNAVAILABLE"
+    assert exc_cat.value.message == "provider rate limit reached; retry later"
+
+    with pytest.raises(AgentsServiceError) as exc_store:
+        await client.remove_provider_credential("nvidia")
+    assert exc_store.value.code == "CREDENTIAL_STORAGE_ERROR"
+    assert exc_store.value.status_code == 503
+    assert "Unable to persist provider credentials" in exc_store.value.message
+
+    assert all((item["timeout"] or {}).get("read") == 30.0 for item in seen_timeouts[:2])
+
+
+def test_vigil_agents_client_preserves_credential_and_catalog_errors_and_timeout():
+    import asyncio
+
+    asyncio.run(_run_client_checks())
