@@ -199,12 +199,12 @@ function App() {
   useEffect(() => {
     if(!session) return;
     refresh();
-    const timer = setInterval(refresh, 5000);
+    const timer = setInterval(refresh, 1500);
     return () => clearInterval(timer);
   }, [session,refresh]);
   useEffect(() => {
     if(!selected?.id || !session) return;
-    const timer = setInterval(() => {if(edited === null && !busy) loadCase(selected.id);}, selected.draft_pending ? 850 : 5000);
+    const timer = setInterval(() => {if(edited === null && !busy) loadCase(selected.id);}, selected.draft_pending ? 850 : 1500);
     return () => clearInterval(timer);
   }, [selected?.id,selected?.draft_pending,edited,busy,session,loadCase]);
   useEffect(() => {
