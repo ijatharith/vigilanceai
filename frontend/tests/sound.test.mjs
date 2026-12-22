@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { actionSound, createSound, draftFinished, soundEvents } from "../src/siege/sound.js";
+import { actionSound, createSound, draftReady, soundEvents } from "../src/siege/sound.js";
 
 const me = {id: "m1", role: "reviewer"};
 const c = (id, status, priority = "High", owner_id = "m2") => ({id, status, priority, owner_id});
@@ -43,12 +43,12 @@ test("actionSound maps actions", () => {
   assert.equal(actionSound("unknown"), null);
 });
 
-test("draftFinished only on pending -> done for the same case", () => {
-  assert.equal(draftFinished({id: "a", draft_pending: true}, {id: "a", draft_pending: false}), true);
-  assert.equal(draftFinished({id: "a", draft_pending: true}, {id: "b", draft_pending: false}), false);
-  assert.equal(draftFinished({id: "a", draft_pending: false}, {id: "a", draft_pending: false}), false);
-  assert.equal(draftFinished(null, {id: "a", draft_pending: false}), false);
-  assert.equal(draftFinished({id: "a", draft_pending: true}, null), false);
+test("draftReady once the case we asked to investigate has no draft running", () => {
+  assert.equal(draftReady("a", {id: "a", draft_pending: false}), true);
+  assert.equal(draftReady("a", {id: "a", draft_pending: true}), false);
+  assert.equal(draftReady("a", {id: "b", draft_pending: false}), false);
+  assert.equal(draftReady(null, {id: "a", draft_pending: false}), false);
+  assert.equal(draftReady("a", null), false);
 });
 
 test("engine without AudioContext or with throwing storage never throws", () => {

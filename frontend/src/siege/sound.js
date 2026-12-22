@@ -34,9 +34,9 @@ export function actionSound(action, payload = {}) {
   return ACTION_SOUNDS[action] ?? null;
 }
 
-/** True when the same case's AI draft just stopped being pending. */
-export function draftFinished(prev, next) {
-  return Boolean(prev && next && prev.id === next.id && prev.draft_pending && !next.draft_pending);
+/** True once the case we asked to investigate shows no draft running (covers both slow cloud and instant offline drafts). */
+export function draftReady(waitingId, selected) {
+  return Boolean(waitingId && selected && selected.id === waitingId && !selected.draft_pending);
 }
 
 // Recipes: tone {wave, f, to?, at, dur, vol} or noise {noise: filterType, f, to?, at, dur, vol}.
