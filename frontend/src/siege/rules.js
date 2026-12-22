@@ -2,7 +2,7 @@
 // "wazuh", "level" and the thresholds come from the official ruleset: wazuh/wazuh ruleset/rules/0095-sshd_rules.xml (v4.9.0).
 
 // Wazuh rule-level classification for the levels used here.
-const LEVELS = {3: "successful or authorised event", 5: "user-generated error", 10: "repeated user-generated errors"};
+const LEVELS = {3: "successful or authorised event", 5: "user-generated error", 10: "repeated user-generated errors", 12: "high-importance correlated alert"};
 
 const MITRE = {
   T1110: "Brute Force",
@@ -41,6 +41,11 @@ export const RULES = {
     "Accepted password for root from 192.0.2.10 port 51234 ssh2",
     "Did it come after failures from the same IP and account? If so, treat it as a possible compromise and confirm with the account owner whether the login was theirs.",
     ["T1078", "T1021"]),
+  40112: entry(12, "success", "Login succeeded after failures", "Multiple authentication failures followed by a success.",
+    "Wazuh saw multiple failed logins from the same source and then a successful SSH login shortly after. This is the strongest sign that a password may have been guessed.",
+    "Accepted password for target from 192.0.2.10 port 51234 ssh2 (after repeated failures)",
+    "Treat this as a possible compromise. Confirm immediately with the account owner whether the login was theirs, and escalate for post-login host review.",
+    ["T1110", "T1078", "T1021.004"]),
   5763: entry(10, "alarm", "Brute-force alarm (wrong passwords)", "sshd: brute force trying to get access to the system. Authentication failed.",
     "Wazuh saw 8 wrong-password failures (rule 5760) from the same IP within 2 minutes and raised an alarm. This is what usually opens a Fortress case.",
     "Raised by Wazuh after 8 × rule 5760 from one IP within 120 seconds",

@@ -774,6 +774,25 @@ def test_ai_packet_includes_sanitized_timeline_and_strips_identifiers(monkeypatc
     assert plain_res["ai_summary"] == "Plain fallback summary from model."
     assert "ai_suggestion" not in plain_res
 
+    # Timeout and connection errors fall back to offline playbook with clear ai_note
+    class TimeoutClient(FakeClient):
+        async def post(self, _url, headers=None, json=None):
+            raise playbook.httpx.TimeoutException("timed out")
+
+    monkeypatch.setattr(playbook.httpx, "AsyncClient", TimeoutClient)
+    timeout_res = asyncio.run(playbook.enhance(case, draft, records))
+    assert timeout_res["source"] == "offline"
+    assert "timed out" in timeout_res["ai_note"].lower()
+
+    class ErrorClient(FakeClient):
+        async def post(self, _url, headers=None, json=None):
+            raise playbook.httpx.ConnectError("refused")
+
+    monkeypatch.setattr(playbook.httpx, "AsyncClient", ErrorClient)
+    error_res = asyncio.run(playbook.enhance(case, draft, records))
+    assert error_res["source"] == "offline"
+    assert "unavailable" in error_res["ai_note"].lower()
+
 
 def test_admin_can_delete_case_permanently_and_delete_member():
     from app.siege.api import create_app

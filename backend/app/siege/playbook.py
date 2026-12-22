@@ -150,7 +150,7 @@ async def enhance(case, draft, evidence=None):
                                          headers={"Authorization": f"Bearer {key}"}, json=request)
         choice = response.raise_for_status().json()["choices"][0]
         if choice.get("finish_reason") != "stop":
-            return draft
+            return {**draft, "ai_note": "Nemotron was unavailable - showing offline playbook draft."}
         raw = choice["message"]["content"].strip()
         stripped = raw
         if stripped.startswith("```"):
@@ -164,7 +164,7 @@ async def enhance(case, draft, evidence=None):
         if isinstance(parsed, dict):
             summary = _clean_text(parsed.get("ai_summary"), 1000)
             if not summary:
-                return draft
+                return {**draft, "ai_note": "Nemotron was unavailable - showing offline playbook draft."}
             result = {**draft, "source": "nemotron", "ai_summary": summary}
             just = _clean_text(parsed.get("suggested_justification"), 800)
             handoff = (_clean_text(parsed.get("suggested_handoff"), 800)
@@ -174,7 +174,9 @@ async def enhance(case, draft, evidence=None):
             return result
         plain = _clean_text(raw, 1000)
         if not plain:
-            return draft
+            return {**draft, "ai_note": "Nemotron was unavailable - showing offline playbook draft."}
         return {**draft, "source": "nemotron", "ai_summary": plain}
+    except httpx.TimeoutException:
+        return {**draft, "ai_note": "Nemotron timed out - showing offline playbook draft."}
     except (httpx.HTTPError, KeyError, ValueError, IndexError, AttributeError, TypeError):
-        return draft
+        return {**draft, "ai_note": "Nemotron was unavailable - showing offline playbook draft."}

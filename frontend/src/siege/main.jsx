@@ -43,6 +43,14 @@ const eventBadgeClass = (action) => {
 };
 const slug = (value) => String(value || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const statusBadgeClass = (value) => "badge status status-" + slug(value);
+const timelineLabel = (a) => ({
+  claim: "Case claimed",
+  save: "Draft saved",
+  submit: "Submitted for review",
+  review: a.detail?.decision === "approve" ? "Draft approved" : a.detail?.decision === "revise" ? "Changes requested" : "Reviewed",
+  resolve: "Case resolved",
+  comment: "Comment added",
+})[a.action] || a.action;
 
 const DISPOSITIONS = [
   {id: "suspected_attempt", label: "Suspected attack attempt", help: "Evidence suggests an attempt, without establishing compromise."},
@@ -210,6 +218,13 @@ function App() {
   const [activityFilter, setActivityFilter] = useState("all");
   const [showAllActivity, setShowAllActivity] = useState(false);
   const [deleteReason, setDeleteReason] = useState("");
+  const [confirmBox, setConfirmBox] = useState(null);
+  const [teamError, setTeamError] = useState("");
+  const [aiUndo, setAiUndo] = useState(null);
+  const editedRef = useRef(null), confirmRef = useRef(null), viewRef = useRef(null), dialogRef = useRef(null), openerRef = useRef(null);
+  editedRef.current = edited;
+  confirmRef.current = confirmBox;
+  viewRef.current = view;
   const [openInfoId, setOpenInfoId] = useState(null);
   const [copiedDocId, setCopiedDocId] = useState(null);
   const [wazuhUrl, setWazuhUrl] = useState("");
@@ -271,7 +286,7 @@ function App() {
     } catch(e) {
       if (listRequest.current !== id) return;
       if(e.status === 401) {setSession(null); setSnapshot({endpoints:[],cases:[]}); setRemoved([]); setSelected(null); setView(null);}
-      setStatus("unavailable");
+      setStatus("offline");
     }
   }, []);
   const loadCase = useCallback(async(id) => {
@@ -308,19 +323,43 @@ function App() {
   useEffect(() => {
     if(!session) return;
     refresh();
-    const timer = setInterval(refresh, 1500);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => {if(!document.hidden) refresh();}, 1500);
+    const onVis = () => {if(!document.hidden) refresh();};
+    document.addEventListener("visibilitychange", onVis);
+    return () => {clearInterval(timer); document.removeEventListener("visibilitychange", onVis);};
   }, [session,refresh]);
   useEffect(() => {
     if(!selected?.id || !session) return;
-    const timer = setInterval(() => {if(edited === null && !busy) loadCase(selected.id);}, selected.draft_pending ? 850 : 1500);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => {if(!document.hidden && edited === null && !busy) loadCase(selected.id);}, selected.draft_pending ? 850 : 1500);
+    const onVis = () => {if(!document.hidden && edited === null && !busy) loadCase(selected.id);};
+    document.addEventListener("visibilitychange", onVis);
+    return () => {clearInterval(timer); document.removeEventListener("visibilitychange", onVis);};
   }, [selected?.id,selected?.draft_pending,edited,busy,session,loadCase]);
   useEffect(() => {
-    const escape = (event) => {if(event.key === "Escape") {setView(null);closeCase();}};
+    const escape = (event) => {
+      if(event.key !== "Escape") return;
+      if(confirmRef.current) setConfirmBox(null);
+      else if(viewRef.current) setView(null);
+      else if(selectedId.current) closeCase();
+    };
     addEventListener("keydown",escape);
     return () => removeEventListener("keydown",escape);
   }, []);
+  useEffect(() => {
+    if(!view) {openerRef.current?.focus?.(); openerRef.current = null; return;}
+    openerRef.current = document.activeElement;
+    dialogRef.current?.focus();
+    const trap = (event) => {
+      if(event.key !== "Tab" || confirmRef.current || !dialogRef.current) return;
+      const items = [...dialogRef.current.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])')];
+      if(!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      if(event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) {event.preventDefault(); last.focus();}
+      else if(!event.shiftKey && document.activeElement === last) {event.preventDefault(); first.focus();}
+    };
+    addEventListener("keydown", trap);
+    return () => removeEventListener("keydown", trap);
+  }, [view]);
   useEffect(() => {
     const query = matchMedia("(prefers-reduced-motion: reduce)");
     const changed = (event) => setPaused(event.matches);
@@ -337,14 +376,35 @@ function App() {
     guide.open = true;
     guide.scrollIntoView({block: "nearest", behavior: "smooth"});
   }
-  function closeCase() {
-    detailRequest.current++; selectedId.current = null;
-    setSelected(null); setEdited(null); setEditingItems(false); setReason(""); setDeleteReason(""); setOpenInfoId(null); setCopiedDocId(null); setError(""); scene.current?.focus(null);
+  function guardUnsaved(next) {
+    if (editedRef.current !== null) {
+      setConfirmBox({
+        title: "Discard unsaved draft changes?",
+        body: "You have edits that have not been saved yet. Leaving now will discard them.",
+        confirmLabel: "Discard changes",
+        danger: true,
+        onConfirm: next,
+      });
+    } else next();
   }
-  async function openCase(id) {
+  function forceCloseCase() {
+    detailRequest.current++; selectedId.current = null;
+    setSelected(null); setEdited(null); setEditingItems(false); setAiUndo(null); setReason(""); setDeleteReason(""); setOpenInfoId(null); setCopiedDocId(null); setError(""); scene.current?.focus(null);
+  }
+  function closeCase() {
+    guardUnsaved(forceCloseCase);
+  }
+  async function loadAndOpenCase(id) {
     selectedId.current = id;
-    setView(null); setSelected(null); setTab("Overview"); setEvidenceId(null); setEdited(null); setEditingItems(false); setReason(""); setDeleteReason(""); setOpenInfoId(null); setCopiedDocId(null); setError("");
+    setView(null); setSelected(null); setTab("Overview"); setEvidenceId(null); setEdited(null); setEditingItems(false); setAiUndo(null); setReason(""); setDeleteReason(""); setOpenInfoId(null); setCopiedDocId(null); setError("");
     const data = await loadCase(id); if(data && selectedId.current===id) scene.current.focus(id);
+  }
+  function openCase(id) {
+    if (selectedId.current && selectedId.current !== id && editedRef.current !== null) {
+      guardUnsaved(() => loadAndOpenCase(id));
+      return;
+    }
+    loadAndOpenCase(id);
   }
   async function copyDocId(id, doc) {
     const ok = await writeClipboard(doc);
@@ -366,8 +426,8 @@ function App() {
       if (action === "resolve") {
         setRemoved(list=>[...list,result]); setTimeout(()=>setRemoved(list=>list.filter(c=>c.id!==id)),1400);
         setSnapshot(s=>({...s,cases:s.cases.filter(c=>c.id!==id)}));
-        if(selectedId.current===id) closeCase();
-      } else if (result.id && selectedId.current===id) {setSelected(result); setEdited(null); setEditingItems(false); setReason("");}
+        if(selectedId.current===id) forceCloseCase();
+      } else if (result.id && selectedId.current===id) {setSelected(result); setEdited(null); setEditingItems(false); setAiUndo(null); setReason("");}
       else if (selectedId.current===id) await loadCase(id);
       await refresh();
     } catch(e) {sound.play("buzz"); setError(e.message); if(e.status===409&&selectedId.current===id) await loadCase(id);}
@@ -409,23 +469,27 @@ function App() {
     loadQueue(mode, DEFAULT_FILTERS, 0);
   }
   async function loadTeam() {
-    const [m, p, ev, k] = await Promise.allSettled([api("/team"), api("/invites"), api("/audit"), api("/known")]);
-    setKnown(k.status==="fulfilled"?k.value:[]);
-    setMembers(m.status==="fulfilled"?m.value:[]);
-    setPending(p.status==="fulfilled"?p.value:[]);
-    setEvents(ev.status==="fulfilled"?ev.value:[]);
+    const names = ["Team members", "Pending invitations", "Admin activity", "Known machines"];
+    const results = await Promise.allSettled([api("/team"), api("/invites"), api("/audit"), api("/known")]);
+    const [m, p, ev, k] = results;
+    if (m.status === "fulfilled") setMembers(m.value);
+    if (p.status === "fulfilled") setPending(p.value);
+    if (ev.status === "fulfilled") setEvents(ev.value);
+    if (k.status === "fulfilled") setKnown(k.value);
+    const failed = results.map((r, i) => (r.status === "rejected" ? names[i] : null)).filter(Boolean);
+    setTeamError(failed.length ? "Could not load: " + failed.join(", ") + "." : "");
   }
   async function team() {
-    setView("team"); setInvite(null); setCopied(false); setActivityFilter("all"); setShowAllActivity(false);
+    setView("team"); setInvite(null); setCopied(false); setActivityFilter("all"); setShowAllActivity(false); setTeamError("");
     setWazuhUrl(snapshot.wazuh?.url || ""); setWazuhNote(snapshot.wazuh?.note || ""); setWazuhSaved(""); setError("");
     if (copyTimer.current) clearTimeout(copyTimer.current);
     const [a] = await Promise.allSettled([api("/agents"), loadTeam()]);
-    setAgents(a.status==="fulfilled"?a.value:[]);
-    if (a.status==="rejected") setError(a.reason.message);
+    if (a.status==="fulfilled") setAgents(a.value);
+    else setError(a.reason.message);
   }
   const [members,setMembers] = useState([]);
   async function adminAction(path,data) {
-    setError("");
+    setBusy(true); setError("");
     try {
       const res=await api(path,data);
       if(res.token) {
@@ -437,18 +501,43 @@ function App() {
       await refresh();
     }
     catch(e){setError(e.message);}
+    finally{setBusy(false);}
   }
   async function addKnown(event) {
-    event.preventDefault(); setError("");
+    event.preventDefault(); setBusy(true); setError("");
     const form=event.currentTarget, info=new FormData(form);
     try {
       await api("/known",{address:String(info.get("address")),name:String(info.get("name")),note:String(info.get("note")||"")});
       form.reset(); await Promise.all([loadTeam(), refresh()]);
     } catch(e){setError(e.message);}
+    finally{setBusy(false);}
   }
   function removeKnown(k) {
-    if (!confirm("Remove " + k.name + " (" + k.address + ") from known machines?")) return;
-    adminAction("/known/" + k.id + "/delete", {});
+    setConfirmBox({
+      title: "Remove known machine?",
+      body: `Remove ${k.name} (${k.address}) from known machines?`,
+      confirmLabel: "Remove",
+      danger: true,
+      onConfirm: () => adminAction("/known/" + k.id + "/delete", {}),
+    });
+  }
+  function revokeInvite(i) {
+    setConfirmBox({
+      title: "Revoke invitation?",
+      body: `Revoke this pending ${i.recovery_for ? "recovery invitation for " + i.recovery_for : i.role + " invitation"}? The link will stop working.`,
+      confirmLabel: "Revoke invite",
+      danger: true,
+      onConfirm: () => adminAction("/invites/" + i.id + "/revoke", {}),
+    });
+  }
+  function revokeMember(m) {
+    setConfirmBox({
+      title: "Revoke team member?",
+      body: `Revoke ${m.name}'s access? They will be signed out immediately until recovered with a new invitation.`,
+      confirmLabel: "Revoke access",
+      danger: true,
+      onConfirm: () => adminAction("/team/" + m.id + "/revoke", {}),
+    });
   }
   async function saveWazuhLink(url, note) {
     setBusy(true); setError(""); setWazuhSaved("");
@@ -472,9 +561,10 @@ function App() {
     copyTimer.current = setTimeout(() => setCopied(false), 2200);
   }
   async function fixture(scenario) {
-    setError("");
-    try {const c=await api("/demo",{scenario});await refresh();await openCase(c.id);}
+    setBusy(true); setError("");
+    try {const c=await api("/demo",{scenario});await refresh();await loadAndOpenCase(c.id);}
     catch(e){sound.play("buzz"); setError(e.message);}
+    finally{setBusy(false);}
   }
   async function deleteDemoCase(id) {
     setBusy(true); setError("");
@@ -482,44 +572,65 @@ function App() {
       await api("/demo/" + id + "/delete", {});
       setQueueData(q => ({...q, cases: q.cases.filter(c => c.id !== id), total: Math.max(0, q.total - 1)}));
       setRemoved(list => list.filter(c => c.id !== id));
-      if (selectedId.current === id) closeCase();
+      if (selectedId.current === id) forceCloseCase();
       await refresh();
     } catch (e) { sound.play("buzz"); setError(e.message); }
     finally { setBusy(false); }
   }
-  async function deleteCase() {
-    if (!confirm("Delete this case permanently for everyone? This can't be undone.")) return;
-    const id = selected.id;
-    setBusy(true); setError("");
-    try {
-      await api("/cases/" + id + "/delete", {version: selected.version, reason: deleteReason});
-      setQueueData(q => ({...q, cases: q.cases.filter(c => c.id !== id), total: Math.max(0, q.total - 1)}));
-      setRemoved(list => list.filter(c => c.id !== id));
-      closeCase();
-      await refresh();
-    } catch (e) { sound.play("buzz"); setError(e.message); }
-    finally { setBusy(false); }
+  function deleteCase() {
+    const id = selected.id, version = selected.version, reasonText = deleteReason;
+    setConfirmBox({
+      title: "Delete case permanently?",
+      body: "This removes the case, its evidence links, and its timeline for everyone. This can't be undone.",
+      confirmLabel: "Delete permanently",
+      danger: true,
+      onConfirm: async () => {
+        setBusy(true); setError("");
+        try {
+          await api("/cases/" + id + "/delete", {version, reason: reasonText});
+          setQueueData(q => ({...q, cases: q.cases.filter(c => c.id !== id), total: Math.max(0, q.total - 1)}));
+          setRemoved(list => list.filter(c => c.id !== id));
+          forceCloseCase();
+          await refresh();
+        } catch (e) { sound.play("buzz"); setError(e.message); }
+        finally { setBusy(false); }
+      },
+    });
   }
   function deleteMember(m) {
-    if (!confirm("Delete " + m.name + "'s account permanently? They can't sign in again, and their unfinished cases go back to the queue. This can't be undone.")) return;
-    adminAction("/team/" + m.id + "/delete", {});
+    setConfirmBox({
+      title: "Delete account permanently?",
+      body: `Delete ${m.name}'s account? They can't sign in again, and their unfinished cases go back to the queue. This can't be undone.`,
+      confirmLabel: "Delete account",
+      danger: true,
+      onConfirm: () => adminAction("/team/" + m.id + "/delete", {}),
+    });
   }
-  async function clearDemoCases() {
-    setBusy(true); setError("");
-    try {
-      await api("/demo/clear", {});
-      setQueueData(q => ({...q, cases: q.cases.filter(c => !c.synthetic)}));
-      setRemoved(list => list.filter(c => !c.synthetic));
-      if (selected?.synthetic) closeCase();
-      await refresh();
-      if (view === "cases") await loadQueue(mode, queueFilters, 0);
-    } catch (e) { sound.play("buzz"); setError(e.message); }
-    finally { setBusy(false); }
+  function clearDemoCases() {
+    setConfirmBox({
+      title: "Clear all demo cases?",
+      body: "Removes every synthetic demo case and its demo fortress from the map.",
+      confirmLabel: "Clear demos",
+      danger: true,
+      onConfirm: async () => {
+        setBusy(true); setError("");
+        try {
+          await api("/demo/clear", {});
+          setQueueData(q => ({...q, cases: q.cases.filter(c => !c.synthetic)}));
+          setRemoved(list => list.filter(c => !c.synthetic));
+          if (selected?.synthetic) forceCloseCase();
+          await refresh();
+          if (view === "cases") await loadQueue(mode, queueFilters, 0);
+        } catch (e) { sound.play("buzz"); setError(e.message); }
+        finally { setBusy(false); }
+      },
+    });
   }
   async function checkInvite(token) {
-    setError(""); setInviteInfo(null);
+    setBusy(true); setError(""); setInviteInfo(null);
     try {setInviteInfo(await api("/invite/check",{token:inviteCode(token)}));}
     catch(e){setError(e.message);}
+    finally{setBusy(false);}
   }
   function readPassword(info) {
     const password=String(info.get("password"));
@@ -527,31 +638,34 @@ function App() {
     return password;
   }
   async function join(event) {
-    event.preventDefault();setError("");
+    event.preventDefault(); setBusy(true); setError("");
     const info=new FormData(event.currentTarget), password=readPassword(info);
-    if (password===null) return;
+    if (password===null) {setBusy(false); return;}
     const body={token:inviteCode(joinToken),password};
     for (const field of ["name","username"]) if (info.has(field)) body[field]=String(info.get(field));
     try {setSession(await api("/join",body));setJoinToken("");setInviteInfo(null);}
     catch(e){setError(e.message);}
+    finally{setBusy(false);}
   }
   async function signIn(event) {
-    event.preventDefault();setError("");
+    event.preventDefault(); setBusy(true); setError("");
     const info=new FormData(event.currentTarget);
     try {setSession(await api("/login",{username:String(info.get("username")),password:String(info.get("password"))}));}
     catch(e){setError(e.message);}
+    finally{setBusy(false);}
   }
   async function saveCredentials(event) {
-    event.preventDefault();setError("");
+    event.preventDefault(); setBusy(true); setError("");
     const info=new FormData(event.currentTarget), password=readPassword(info);
-    if (password===null) return;
+    if (password===null) {setBusy(false); return;}
     try {setSession(await api("/account/credentials",{username:String(info.get("username")),password}));}
     catch(e){setError(e.message);}
+    finally{setBusy(false);}
   }
   async function logout() {
     try {
-      await api("/logout",{}); listRequest.current++; queueRequest.current++; closeCase(); setSession(null); setView(null); setInvite(null); setCopied(false); setAgents([]); setMembers([]);
-      setPending([]); setEvents([]); setKnown([]); setAuthMode("signin");
+      await api("/logout",{}); listRequest.current++; queueRequest.current++; forceCloseCase(); setSession(null); setView(null); setInvite(null); setCopied(false); setAgents([]); setMembers([]);
+      setPending([]); setEvents([]); setKnown([]); setTeamError(""); setAuthMode("signin");
       setQueueData({cases:[],total:0,offset:0,next_offset:null,endpoints:[]}); setQueueFilters(DEFAULT_FILTERS); setQueueError("");
       setRemoved([]); setSnapshot({endpoints:[],cases:[]});
       if (copyTimer.current) clearTimeout(copyTimer.current);
@@ -605,31 +719,33 @@ function App() {
       <i/> <span>{e.name}</span> <b className="mono">{snapshot.cases.filter(c=>c.endpoint===e.id).length}</b>
     </button>)}</div>
     <header className="hud"><div className="brand"><span className="brand-mark"><Icon name="brand" size={18}/></span> Vigilance <small>Fortress</small></div>
-      {session&&<><span className={"connection "+status} role="status"><i/>{({connected:"Wazuh connected",unavailable:"Wazuh unavailable",no_endpoints:"Select endpoints",waiting:"Waiting for Wazuh"})[status]||"Wazuh pending"}</span>
+      {session&&<><span className={"connection "+status} role="status"><i/>{({connected:"Wazuh connected",unavailable:"Wazuh unavailable",offline:"Connection lost - retrying",no_endpoints:"Select endpoints",waiting:"Waiting for Wazuh"})[status]||"Wazuh pending"}</span>
       {snapshot.wazuh?.url?<a className="wazuh-link" href={snapshot.wazuh.url} target="_blank" rel="noopener noreferrer" title={snapshot.wazuh.note||"Open Wazuh Dashboard"}>Wazuh <Icon name="external" size={13}/></a>:session.role==="admin"&&<button type="button" className="wazuh-link-btn" onClick={team}>+ Wazuh link</button>}
       <nav aria-label="Fortress controls">
         <button onClick={()=>showList("review")}>Review queue <b className="mono">{reviews.length}</b></button>
         <button onClick={()=>showList("active")}>Cases <b className="mono">{snapshot.cases.length}</b></button>
         {session.role==="admin"&&<button onClick={team}>Team &amp; setup</button>}
-        <button className="icon" aria-label={paused?"Resume motion":"Pause motion"} aria-pressed={paused} onClick={()=>setPaused(!paused)}><Icon name={paused?"play":"pause"} size={16}/></button>
-        <button className="icon" aria-label="Change lighting" onClick={()=>setTheme(theme==="night"?"dusk":"night")}><Icon name={theme==="night"?"moon":"sun"} size={16}/></button>
-        <button className="icon" aria-label={muted?"Turn sound on":"Mute sound"} aria-pressed={muted} onClick={()=>{sound.setMuted(!muted); setMutedState(!muted);}}><Icon name={muted?"mute":"sound"} size={16}/></button>
+        <button className="icon" aria-label={paused?"Resume motion":"Pause motion"} title={paused?"Resume motion":"Pause motion"} aria-pressed={paused} onClick={()=>setPaused(!paused)}><Icon name={paused?"play":"pause"} size={16}/></button>
+        <button className="icon" aria-label="Change lighting" title={theme==="night"?"Switch to dusk lighting":"Switch to night lighting"} onClick={()=>setTheme(theme==="night"?"dusk":"night")}><Icon name={theme==="night"?"moon":"sun"} size={16}/></button>
+        <button className="icon" aria-label={muted?"Turn sound on":"Mute sound"} title={muted?"Turn sound on":"Mute sound"} aria-pressed={muted} onClick={()=>{sound.setMuted(!muted); setMutedState(!muted);}}><Icon name={muted?"mute":"sound"} size={16}/></button>
         <button className="icon" aria-label={ambienceOn?"Turn background sound off":"Turn background sound on"} aria-pressed={ambienceOn} disabled={muted}
           title={muted?"Sound is muted":theme==="night"?"Background sound: crickets and torches":"Background sound: birds and wind"}
           onClick={()=>{const next=!ambienceOn; ambience.setEnabled(next,{theme,muted,hidden:document.hidden}); setAmbienceOn(next);}}><Icon name={ambienceOn?"ambience":"ambience-off"} size={16}/></button>
         {notifier.supported()&&(()=>{const on=notifyUi.enabled&&notifyUi.permission==="granted", blocked=notifyUi.permission==="denied";
-          return <button className="icon" aria-label={on?"Turn off notifications":"Turn on notifications"} aria-pressed={on} disabled={blocked} title={blocked?"Blocked in browser settings":undefined} onClick={toggleNotify}><Icon name={on?"bell":"bell-off"} size={16}/></button>;})()}
-        <button className="icon" aria-label="Reset camera" onClick={()=>scene.current.reset()}><Icon name="reset" size={16}/></button>
+          return <button className="icon" aria-label={on?"Turn off notifications":"Turn on notifications"} aria-pressed={on} disabled={blocked} title={blocked?"Blocked in browser settings":on?"Turn off notifications":"Turn on notifications"} onClick={toggleNotify}><Icon name={on?"bell":"bell-off"} size={16}/></button>;})()}
+        <button className="icon" aria-label="Reset camera" title="Reset camera" onClick={()=>scene.current.reset()}><Icon name="reset" size={16}/></button>
         <button onClick={logout} title={session.name+" · "+session.role}>Sign out</button>
       </nav></>}
     </header>
+    <main>
+    {session===undefined&&<section className="center glass" role="status"><p className="muted">Loading workspace...</p></section>}
     {session===null&&<section className="center glass auth" aria-labelledby="auth-title">
       {authMode==="signin"?<>
         <h1 id="auth-title">Sign in to Vigilance</h1><p className="muted">Use the username and password you chose when you joined.</p>
         <form onSubmit={signIn}>
           <label>Username<input name="username" maxLength={64} required autoComplete="username" autoCapitalize="none" spellCheck={false}/></label>
           <label>Password<input name="password" type="password" maxLength={128} required autoComplete="current-password"/></label>
-          <button className="primary">Sign in</button></form>
+          <button className="primary" disabled={busy}>{busy?"Signing in...":"Sign in"}</button></form>
         <button type="button" className="link" onClick={()=>switchAuth("join")}>I have an invitation</button>
       </>:<>
         <h1 id="auth-title">Join Vigilance</h1>
@@ -637,7 +753,7 @@ function App() {
           <p className="muted">Paste the invitation link your admin sent you.</p>
           <form onSubmit={e=>{e.preventDefault();checkInvite(joinToken);}}>
             <label>Invitation<input type="password" required value={joinToken} onChange={e=>setJoinToken(e.target.value)} autoComplete="off"/></label>
-            <button className="primary">Check invitation</button></form>
+            <button className="primary" disabled={busy}>{busy?"Checking...":"Check invitation"}</button></form>
         </>:<>
           <dl className="invite-details" aria-label="Invitation details">
             <div><dt>Role</dt><dd className="badge-group"><span className={"badge role role-"+slug(inviteInfo.role)}>{inviteInfo.role}</span></dd></div>
@@ -649,7 +765,7 @@ function App() {
             {!inviteInfo.recovery&&<label>Name<input name="name" maxLength={80} required autoComplete="name"/></label>}
             {!inviteInfo.username&&usernameField}
             {passwordFields}
-            <button className="primary">Join workspace</button></form>
+            <button className="primary" disabled={busy}>{busy?"Joining...":"Join workspace"}</button></form>
           <button type="button" className="link" onClick={()=>{setInviteInfo(null);setError("");}}>Use a different invitation</button>
         </>}
         <button type="button" className="link" onClick={()=>switchAuth("signin")}>I already have an account</button>
@@ -659,10 +775,10 @@ function App() {
     {session?.needs_credentials&&<section className="center glass auth" aria-labelledby="credentials-title">
       <h1 id="credentials-title">Set your sign-in details</h1>
       <p className="muted">Fortress now signs in with a username and password. Choose them now so you can get back in after this session ends.</p>
-      <form onSubmit={saveCredentials}>{usernameField}{passwordFields}<button className="primary">Save sign-in details</button></form>
+      <form onSubmit={saveCredentials}>{usernameField}{passwordFields}<button className="primary" disabled={busy}>{busy?"Saving...":"Save sign-in details"}</button></form>
       {error&&<p className="error" role="alert">{error}</p>}
     </section>}
-    {session&&snapshot.endpoints.length===0&&!selected&&<section className="empty glass"><strong>No fortresses selected</strong><p className="muted">Choose a monitored endpoint in Team &amp; setup.</p></section>}
+    {session&&snapshot.endpoints.length===0&&!selected&&<section className="empty glass"><strong>No fortresses selected</strong><p className="muted">{session.role==="admin"?"Choose a monitored endpoint in Team & setup.":"Ask an admin to select monitored endpoints."}</p></section>}
     {session&&error&&!selected&&!view&&<p className="floating-error glass" role="alert">{error}</p>}
     {session&&selected&&<aside className="panel glass" aria-label="Case investigation">
       <div className="panel-head"><div className="panel-head-info"><div className="badge-group"><span className={"badge "+selected.priority.toLowerCase()}>{selected.priority}</span><span className={statusBadgeClass(selected.status)}>{selected.status}</span>{selected.synthetic&&<span className="badge demo">Demo</span>}{isIncompleteCoverage(selected.context_state)&&<span className="badge warning">{selected.context_state==="checking"?"Checking context…":"Incomplete coverage"}</span>}{selected.context_state==="checking"&&!isIncompleteCoverage(selected.context_state)&&<span className="badge status status-new">Checking context…</span>}{selected.draft_stale&&<span className="badge warning">Draft stale</span>}{liveness&&<span className={"badge activity activity-"+liveness.state}>{liveness.label}</span>}{selected.known_source&&<span className="badge known" title={selected.known_source.address}>Known: {selected.known_source.name}</span>}</div>
@@ -702,7 +818,7 @@ function App() {
             <p className="meta-line">Counts reflect returned indexed coverage only, not total network activity.</p>
           </section>
           {selected.status==="New"&&session.role!=="reviewer"&&<button className="primary full-btn" disabled={busy} onClick={()=>perform("claim")}>Claim case</button>}
-          {canEdit&&<div className="actions"><button className="primary" disabled={busy||selected.draft_pending||edited!==null} onClick={()=>perform("investigate")}>{selected.draft_pending?"Drafting…":"Investigate with AI"}</button><button disabled={busy||selected.draft_pending||edited!==null} onClick={()=>perform("refresh")}>Refresh evidence</button></div>}
+          {canEdit&&<><div className="actions"><button className="primary" disabled={busy||selected.draft_pending||edited!==null} title={edited!==null?"Save or discard draft edits first":undefined} onClick={()=>perform("investigate")}>{selected.draft_pending?"Drafting…":"Investigate with AI"}</button><button disabled={busy||selected.draft_pending||edited!==null} title={edited!==null?"Save or discard draft edits first":undefined} onClick={()=>perform("refresh")}>Refresh evidence</button></div><p className="meta-line">AI uses sanitized counts and rules only - no IPs, usernames, or raw logs.</p></>}
           {!draft&&selected.preliminary&&<section className="card"><h2>{selected.preliminary.assessment}</h2><small className="meta-line">Preliminary assessment · Offline playbook · <span className="mono">v{selected.preliminary.playbook_version}</span> · Read-only</small>
             <p>{selected.preliminary.summary}</p>
             <h3>Observations</h3>{selected.preliminary.observations.map((item,i)=><div key={i} className="draft-item"><p>{item.text}</p>{item.citations?.length>0&&cite(item.citations)}</div>)}
@@ -717,11 +833,15 @@ function App() {
             <p className="meta-line">Analyst: {selected.owner||"Unknown"} · Reviewer: {selected.reviewer||"Pending"}</p>
           </section>}
           {draft&&<section className="card"><h2>{draft.assessment}</h2><small className="meta-line">{draft.source==="nemotron"?"Nemotron assisted":"Offline playbook"} · <span className="mono">v{draft.playbook_version}</span></small>
+            {draft.source!=="nemotron"&&draft.ai_note&&<p className="meta-line">{draft.ai_note}</p>}
             {canEdit?<label>Draft summary<AutoTextarea value={edited?.summary??draft.summary} maxLength={1000} onChange={e=>setEdited({...edited,summary:e.target.value})}/></label>:<p>{draft.summary}</p>}
             {draft.ai_summary&&<div className="ai-suggest" role="note">
               <div className="ai-suggest-head"><strong>AI wording</strong><span className="meta-line">Advisory only</span></div>
               <p>{draft.ai_summary}</p>
-              {canEdit&&<button type="button" className="info-copy" onClick={()=>setEdited({...edited,summary:draft.ai_summary})}>Use AI wording</button>}
+              {canEdit&&<div className="ai-actions">
+                <button type="button" className="info-copy" onClick={()=>{setAiUndo({kind:"summary",prev:edited?.summary??draft.summary});setEdited({...edited,summary:draft.ai_summary});}}>Use AI wording</button>
+                {aiUndo?.kind==="summary"&&<button type="button" className="info-copy" onClick={()=>{setEdited({...edited,summary:aiUndo.prev});setAiUndo(null);}}>Undo</button>}
+              </div>}
             </div>}
             <div className="draft-items-head"><h3>Observations</h3>{canEdit&&<button type="button" className="info-copy" onClick={()=>setEditingItems(v=>!v)}>{editingItems?"Done editing":"Edit items"}</button>}</div>{draftItems("observations")}
             <h3>Recommended next step</h3>{draftItems("recommendations")}
@@ -732,7 +852,10 @@ function App() {
                 <div className="ai-suggest-head"><strong>AI draft suggestion</strong><span className="meta-line">Advisory only · Choose disposition below</span></div>
                 <p>{draft.ai_suggestion.justification}</p>
                 {draft.ai_suggestion.handoff&&<p className="meta-line"><strong>Suggested hand-off:</strong> {draft.ai_suggestion.handoff}</p>}
-                <button type="button" className="info-copy" onClick={()=>setEdited({...edited,disposition_reason:draft.ai_suggestion.justification,...(draft.ai_suggestion.handoff?{handoff_note:draft.ai_suggestion.handoff}:{})})}>Apply AI suggestion</button>
+                <div className="ai-actions">
+                  <button type="button" className="info-copy" onClick={()=>{setAiUndo({kind:"disposition",prevReason:dispReason,prevHandoff:dispHandoff});setEdited({...edited,disposition_reason:draft.ai_suggestion.justification,...(draft.ai_suggestion.handoff?{handoff_note:draft.ai_suggestion.handoff}:{})});}}>Apply AI suggestion</button>
+                  {aiUndo?.kind==="disposition"&&<button type="button" className="info-copy" onClick={()=>{setEdited({...edited,disposition_reason:aiUndo.prevReason,handoff_note:aiUndo.prevHandoff});setAiUndo(null);}}>Undo</button>}
+                </div>
               </div>}
               <div className="field-group">
                 <label htmlFor="case-disposition">Disposition</label>
@@ -747,12 +870,13 @@ function App() {
                 <p className="notice warning" role="note">Closing a case in Fortress does not contain or remediate the host. Record who owns follow-up escalation.</p>
                 <label>Escalation hand-off note<AutoTextarea value={dispHandoff} maxLength={1200} placeholder="Escalation owner, ticket, or next verification step…" onChange={e=>setEdited({...edited,handoff_note:e.target.value})}/></label>
               </>}
-              <div className="actions"><button disabled={busy||edited===null} onClick={()=>perform("save",{summary:draft.summary,...edited})}>Save draft</button><button className="primary" disabled={busy||edited!==null||selected.draft_pending} onClick={()=>perform("submit")}>Submit for review</button></div>
+              <div className="actions"><button disabled={busy||edited===null} onClick={()=>perform("save",{summary:draft.summary,...edited})}>Save draft</button>{edited!==null&&<button type="button" disabled={busy} onClick={()=>{setEdited(null);setEditingItems(false);setAiUndo(null);}}>Discard</button>}<button className="primary" disabled={busy||edited!==null||selected.draft_pending} onClick={()=>perform("submit")}>Submit for review</button></div>
               {edited!==null&&<p className="meta-line">Save draft changes before submitting for review.</p>}
             </div>}
           </section>}
           {canReview&&["Awaiting Review","Approved"].includes(selected.status)&&<section className="card"><h2>Reviewer decision</h2>
-            <label>Reason<AutoTextarea value={reason} maxLength={1200} onChange={e=>setReason(e.target.value)}/></label>
+            <label>Reason<AutoTextarea value={reason} maxLength={1200} placeholder="Record review rationale citing observed evidence..." onChange={e=>setReason(e.target.value)}/></label>
+            {!reason.trim()&&<p className="meta-line">Enter a reason to enable the decision buttons.</p>}
             <div className="actions">{selected.status==="Approved"?<button className="primary" disabled={busy||!reason.trim()} onClick={()=>perform("resolve",{reason})}>Close &amp; resolve</button>:<>
             <button className="primary" disabled={busy||!reason.trim()} onClick={()=>perform("review",{reason,decision:"approve"})}>Approve draft</button>
             <button disabled={busy||!reason.trim()} onClick={()=>perform("review",{reason,decision:"revise"})}>Request changes</button></>}</div>
@@ -777,14 +901,16 @@ function App() {
             </details>)}
           </section>}
           {selected.evidence.map(e=>{const info=ruleInfo(e.rule);return <article id={"evidence-"+e.id} key={e.id} className={"card "+(evidenceId===e.id?"highlight":"")}><h3>{e.kind} · <span className="mono">{shortId(e.id)}</span></h3><p className="meta-line"><span className="mono">{clock(e.at)}</span> · <button type="button" className="rule-link" onClick={()=>openRuleGuide(e.rule)} title="What does this rule mean?">Rule <span className="mono">{e.rule}</span> · {info.title}</button> · <span className="mono">L{e.level}</span></p><div className="evidence-ref-row"><small className="mono evidence-path">{e.index} / {e.document}</small><button type="button" className={"info-btn"+(openInfoId===e.id?" open":"")} aria-label="What is this Wazuh reference?" aria-expanded={openInfoId===e.id} title="What is this Wazuh reference?" onClick={()=>setOpenInfoId(openInfoId===e.id?null:e.id)}><Icon name="info" size={14}/></button></div>{openInfoId===e.id&&<div className="info-inline" role="note"><strong>Wazuh source reference (index / _id)</strong><p>Daily Wazuh index and unique document <span className="mono">_id</span>. Search this ID in Wazuh Dashboard to inspect the original raw alert.</p>{snapshot.wazuh?.note&&<p className="meta-line">{snapshot.wazuh.note}</p>}<div className="info-actions"><button type="button" className="info-copy" onClick={()=>copyDocId(e.id,e.document)}>{copiedDocId===e.id?"Copied _id":"Copy _id"}</button>{snapshot.wazuh?.url&&<a className="info-copy" href={snapshot.wazuh.url} target="_blank" rel="noopener noreferrer">Open Wazuh <Icon name="external" size={12}/></a>}</div></div>}</article>;})}</>}
-        {tab==="Timeline"&&<>{selected.activity.map((a,i)=><article className="card" key={i}><h3>{a.action}</h3><p className="meta-line">{a.actor} · <span className="mono">{clock(a.at)}</span></p>{a.detail.reason&&<p>{a.detail.reason}</p>}{a.detail.revision&&<p>{a.detail.revision.summary}</p>}</article>)}
+        {tab==="Timeline"&&<>{selected.activity.map((a,i)=><article className="card" key={i}><h3>{timelineLabel(a)}</h3><p className="meta-line">{a.actor} · <span className="mono">{clock(a.at)}</span></p>{a.detail.reason&&<p>{a.detail.reason}</p>}{a.detail.revision&&<p>{a.detail.revision.summary}</p>}</article>)}
           {selected.status!=="Resolved"&&<form onSubmit={e=>{e.preventDefault();perform("comment",{reason});}}><label>Comment<AutoTextarea value={reason} maxLength={1200} onChange={e=>setReason(e.target.value)} required/></label><button disabled={busy||!reason.trim()}>Add comment</button></form>}</>}
       </div>
     </aside>}
-    {session&&view&&<div className="dialog-back"><section className="dialog glass" aria-label={view==="cases"?"Case list":"Team and setup"}>
-      <div className="dialog-head"><h1>{view==="cases"?"Cases":"Team & setup"}</h1><button className="icon" aria-label="Close list" onClick={()=>setView(null)}><Icon name="close" size={16}/></button></div>
+    </main>
+    {session&&view&&<div className="dialog-back" onClick={e=>{if(e.target===e.currentTarget)setView(null);}}><section ref={dialogRef} tabIndex={-1} className="dialog glass" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+      <div className="dialog-head"><h1 id="dialog-title">{view==="cases"?"Cases":"Team & setup"}</h1><button className="icon" aria-label="Close list" title="Close" onClick={()=>setView(null)}><Icon name="close" size={16}/></button></div>
       <div className="dialog-body">
       {error&&<p className="error" role="alert">{error}</p>}
+      {view==="team"&&teamError&&<div className="error" role="alert">{teamError} <button type="button" onClick={loadTeam}>Retry</button></div>}
       {view==="cases"?<><div className="tabs">{[["active","Active cases"],["review","Awaiting review"],["history","Case history"]].map(([key,label])=><button key={key} aria-pressed={mode===key} onClick={()=>showList(key)}>{label}</button>)}</div>
       <div className="queue-controls" aria-label="Filter and sort cases">
         <div className="queue-field"><label htmlFor="q-priority">Priority</label><select id="q-priority" value={queueFilters.priority} onChange={e=>updateQueueFilter("priority",e.target.value)}><option value="">All</option><option value="Critical">Critical</option><option value="High">High</option></select></div>
@@ -815,7 +941,7 @@ function App() {
         <h2>Invitations</h2>
         <div className="field-group"><label htmlFor="invite-hours">Link valid for</label>
           <select id="invite-hours" value={inviteHours} onChange={e=>setInviteHours(Number(e.target.value))}>{INVITE_HOURS.map(([h,label])=><option key={h} value={h}>{label}</option>)}</select></div>
-        <div className="actions">{["admin","analyst","reviewer"].map(role=><button key={role} onClick={()=>adminAction("/invites",{role,hours:inviteHours})}>Invite {role}</button>)}</div>
+        <div className="actions">{["admin","analyst","reviewer"].map(role=><button key={role} disabled={busy} onClick={()=>adminAction("/invites",{role,hours:inviteHours})}>Invite {role}</button>)}</div>
         {invite&&<div className="field-group">
           <label htmlFor="invite-link-input">One-time invitation link</label>
           <div className="copy-row">
@@ -834,7 +960,7 @@ function App() {
               <strong>{i.recovery_for?"Recovery for "+i.recovery_for:"New "+i.role}</strong>
               <span className="meta-line">{i.created_by?"From "+i.created_by+" · ":""}expires {clock(i.expires)}</span>
             </div>
-            <div className="member-action"><button onClick={()=>adminAction("/invites/"+i.id+"/revoke",{})}>Revoke</button></div>
+            <div className="member-action"><button disabled={busy} onClick={()=>revokeInvite(i)}>Revoke</button></div>
           </div>)}
         </div>}
       </section>
@@ -852,8 +978,8 @@ function App() {
               </span>
             </div>
             <div className="member-action">{m.id===session.id?<span className="muted">You</span>:<>
-              {m.active?<button onClick={()=>adminAction("/team/"+m.id+"/revoke",{})}>Revoke</button>:<button onClick={()=>adminAction("/invites",{role:m.role,member_id:m.id,hours:inviteHours})}>Invite to recover</button>}
-              <button className="danger" onClick={()=>deleteMember(m)} aria-label={"Delete "+m.name}>Delete</button></>}</div>
+              {m.active?<button disabled={busy} onClick={()=>revokeMember(m)}>Revoke</button>:<button disabled={busy} onClick={()=>adminAction("/invites",{role:m.role,member_id:m.id,hours:inviteHours})}>Invite to recover</button>}
+              <button className="danger" disabled={busy} onClick={()=>deleteMember(m)} aria-label={"Delete "+m.name}>Delete</button></>}</div>
           </div>)}
         </div>
       </section>
@@ -896,7 +1022,7 @@ function App() {
                   <span className={"badge status "+(slug(a.status)==="active"?"status-active":"status-resolved")}>{a.status}</span>
                 </span>
               </div>
-              <div className="member-action"><button onClick={()=>adminAction("/endpoints",{id:a.id,active:!active})}>{active?"Stop monitoring":"Monitor"}</button></div>
+              <div className="member-action"><button disabled={busy} onClick={()=>adminAction("/endpoints",{id:a.id,active:!active})}>{active?"Stop monitoring":"Monitor"}</button></div>
             </div>;
           })}
         </div>
@@ -908,7 +1034,7 @@ function App() {
           <label>IP address or range<input name="address" required maxLength={64} className="mono" placeholder="100.64.0.5 or 10.0.0.0/24" autoComplete="off" spellCheck={false}/></label>
           <label>Name<input name="name" required maxLength={80} placeholder="Kali lab VM" autoComplete="off"/></label>
           <label>Note (optional)<input name="note" maxLength={200} placeholder="Authorised pentest box, used by Izzat" autoComplete="off"/></label>
-          <div className="actions"><button className="primary">Add machine</button></div>
+          <div className="actions"><button className="primary" disabled={busy}>{busy?"Adding...":"Add machine"}</button></div>
         </form>
         {known.length===0?<p className="muted">No known machines yet.</p>:<div className="member-list">
           {known.map(k=><div className="member-row" key={k.id}>
@@ -918,7 +1044,7 @@ function App() {
               {k.note&&<span className="meta-line">{k.note}</span>}
               <span className="meta-line">Added by {k.added_by} · {clock(k.added)}</span>
             </div>
-            <div className="member-action"><button onClick={()=>removeKnown(k)} aria-label={"Remove "+k.name}>Remove</button></div>
+            <div className="member-action"><button disabled={busy} onClick={()=>removeKnown(k)} aria-label={"Remove "+k.name}>Remove</button></div>
           </div>)}
         </div>}
       </section>
@@ -935,11 +1061,21 @@ function App() {
       <section className="setup-section">
         <h2>Demo fixtures</h2>
         <p className="muted">Creates a case from synthetic evidence.</p>
-        <div className="actions"><button onClick={()=>fixture("failed_only")}>Add High demo case</button><button onClick={()=>fixture("possible_access")}>Add Critical demo case</button><button className="danger" disabled={busy} onClick={clearDemoCases}>Clear demo cases</button></div>
+        <div className="actions"><button disabled={busy} onClick={()=>fixture("failed_only")}>Add High demo case</button><button disabled={busy} onClick={()=>fixture("possible_access")}>Add Critical demo case</button><button className="danger" disabled={busy} onClick={clearDemoCases}>Clear demo cases</button></div>
       </section>
       </>}
       </div>
     </section></div>}
+    {confirmBox&&<div className="dialog-back confirm-back" onClick={e=>{if(e.target===e.currentTarget)setConfirmBox(null);}}>
+      <section className="dialog glass confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+        <h2 id="confirm-title">{confirmBox.title}</h2>
+        <p className="muted">{confirmBox.body}</p>
+        <div className="actions">
+          <button type="button" autoFocus onClick={()=>setConfirmBox(null)}>Cancel</button>
+          <button type="button" className={confirmBox.danger?"danger":"primary"} onClick={()=>{const fn=confirmBox.onConfirm;setConfirmBox(null);fn();}}>{confirmBox.confirmLabel}</button>
+        </div>
+      </section>
+    </div>}
     <div className={"toasts"+(selected||view?" beside-panel":"")} role="status" aria-live="polite">{toasts.map(t=>{const at=t.text.indexOf(" - ");
       return <p key={t.id} className="toast glass">{at>0?<><strong>{t.text.slice(0,at)}</strong> - {t.text.slice(at+3)}</>:t.text}</p>;})}</div>
   </>;

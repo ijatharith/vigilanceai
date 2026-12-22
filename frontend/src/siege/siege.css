@@ -80,7 +80,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block;image-renderi
 .connection{color:var(--text-secondary)}
 .connection i,.fortress-label i{display:inline-block;background:#ffca7b;width:7px;height:7px;border-radius:50%;margin-right:6px;flex-shrink:0}
 .connection.connected i{background:#55dfac}
-.connection.unavailable i{background:#ff8796}
+.connection.unavailable i,.connection.offline i{background:#ff8796}
 .wazuh-link,.wazuh-link-btn{
   display:inline-flex;align-items:center;gap:.3rem;
   padding:.26rem .6rem;border-radius:999px;font-size:12px;line-height:1.3;
@@ -234,6 +234,7 @@ small,.muted{color:var(--text-muted)}
 .ai-suggest-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:.35rem}
 .ai-suggest-head strong{color:#c9f0ff;font-size:.82rem}
 .ai-suggest p{margin:.3rem 0 .45rem}
+.ai-actions{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
 
 .actions{display:flex;flex-wrap:wrap;gap:.5rem;margin:.65rem 0}
 .cites{display:inline-flex;flex-wrap:wrap;gap:.35rem;margin-top:.2rem}
@@ -277,9 +278,14 @@ input[readonly]{background:#0d1a2e;color:#d6e9ff}
   display:flex;flex-direction:column;overflow:hidden;
   border-radius:14px;
 }
+.dialog:focus{outline:none}
 .dialog-head{padding:.9rem 1rem;flex-shrink:0}
 .dialog-head h1{margin:0}
 .dialog-body{overflow:auto;flex:1;padding:0 1rem 1.2rem}
+.confirm-back{z-index:8;align-items:center}
+.confirm-dialog{width:min(440px,100%);padding:1rem 1.15rem}
+.confirm-dialog h2{margin:0 0 .45rem}
+.confirm-dialog .actions{justify-content:flex-end;margin:.9rem 0 0}
 .dialog h2{margin:.2rem 0 .5rem;font-size:.98rem}
 .setup-section{padding:.9rem 0;border-bottom:1px solid var(--border-subtle)}
 .setup-section:last-child{border-bottom:0;padding-bottom:.25rem}
@@ -397,6 +403,7 @@ input[readonly]{background:#0d1a2e;color:#d6e9ff}
 @media(prefers-reduced-motion:reduce){.toast{animation:none}}
 @media(max-width:899px){.toasts,.toasts.beside-panel{right:14px;bottom:14px}.toasts.beside-panel{bottom:calc(64dvh + 14px)}}
 .member-action{display:flex;gap:.4rem;flex-wrap:wrap;justify-content:flex-end}
+.member-action .danger{margin-left:.25rem}
 .danger-zone{border-color:rgba(255,120,120,.35)}
 
 /* Rule guide in the Evidence tab */
