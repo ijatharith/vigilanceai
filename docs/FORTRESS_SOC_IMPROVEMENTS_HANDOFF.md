@@ -1,8 +1,8 @@
 # Vigilance Fortress — SOC Investigation Improvements Handoff
 
-- **Branch:** `feat/fortress-soc-improvements` (branched from `feat/fortress-cutover` @ `8f297a7`)
+- **Branch:** `feat/fortress-soc-improvements` (branched from `feat/fortress-cutover` @ `8f297a7`, pushed to `origin`)
 - **Scope:** FYP 1 SSH brute-force investigation only (Wazuh strictly read-only, deterministic playbook, optional wording-only AI, human ownership & independent reviewer workflow)
-- **Deployment Status:** **Local only — NOT pushed to GitHub and NOT deployed to VM101.** VM101 remains on `8f297a7`.
+- **Deployment Status:** **Pushed to GitHub (`6497042`) and deployed/verified on VM101 (`100.64.192.106`, [https://docker.tailfec4f0.ts.net/](https://docker.tailfec4f0.ts.net/)).**
 
 ---
 
@@ -104,7 +104,29 @@ All checks below were **executed locally** against disposable SQLite databases a
 | Privacy (no cloud AI from background context retrieval) | Executed (PASS) | `test_automatic_context_preliminary_assessment_and_deduplication`, `test_poll_schedules_context_coordinator_without_cloud_ai` |
 | Frontend workflow + Queue filter/sort/pagination | Executed (PASS) | `test_case_queue_filters_sorts_and_paginates_on_backend`, `siege-flow.browser.cjs`, `capture_soc_demo.cjs` |
 | Build, responsive viewport, keyboard Escape, reduced motion | Executed (PASS) | `npm --prefix frontend run build`, `capture_soc_demo.cjs` (`390x844` + `Escape`, `reducedMotion: "reduce"`) |
-| Live VM101 PostgreSQL migration & real Wazuh delayed-index test | **Not executed (planned post-approval)** | Requires operator approval to deploy to VM101 |
+| Live VM101 PostgreSQL migration & HTTPS health check | **Executed (PASS)** | `context_checked` & `context_attempted` (`varchar(32)`) added; zero row loss; `backend` & `frontend` `healthy`; `https://docker.tailfec4f0.ts.net/` serves `siege-fN9T5-Ne.js` & `siege-B54AzKp5.css` |
+| Live Wazuh delayed-index / real-host SSH test after deploy | Not executed | Verified via mocked unit/integration tests only; avoid real attacks during automated checks |
+
+### Verified VM101 Deployment Record (2026-12-22)
+- **GitHub push:** `origin/feat/fortress-soc-improvements` verified at `6497042fcb3eadc71129b79243ae9a346d1cd57d` (`main` and `feat/fortress-cutover` untouched).
+- **Pre-deploy backups (`/home/docker/backups/fortress-soc-20261222/`, `chmod 700/600`):**
+  - `siege-pre-soc.sql` (`16,519` bytes, SHA-256 `9f41177fce8d23607422682601c82a891cf9a23ed2e1a70609575c5bd5a92de5`)
+  - `files-8f297a7/` containing copies of all 6 previous remote files for instant rollback.
+- **Deployed files (6 files, LF normalized, SHA-256 matched):**
+  - `backend/app/siege/playbook.py` (`93e4416e44e9`), `store.py` (`b8ee450ee943`), `collect.py` (`cad9777487f6`), `api.py` (`a759dc218178`)
+  - `frontend/src/siege/main.jsx` (`5416f1fe425d`), `siege.css` (`b6d8bc3f75da`)
+- **Containers (only `backend` and `frontend` rebuilt, `BUILD_RC: 0`):**
+  - `vigilance-siege-backend-1`: `healthy` (4s, clean startup logs, zero tracebacks)
+  - `vigilance-siege-frontend-1`: `healthy` (0s)
+  - `vigilance-siege-postgres-1`: `healthy` (untouched, up 17h)
+  - `vigilance-siege-tunnel-1`: running (untouched, up 17h)
+- **PostgreSQL verification:**
+  - Columns added: `context_attempted character varying(32)`, `context_checked character varying(32)`.
+  - Row counts pre == post (zero loss): `siege_members=3`, `siege_endpoints=3`, `siege_cases=1`, `siege_evidence=12`, `siege_activity=5`.
+- **HTTPS checks via Tailscale Serve:**
+  - `GET https://docker.tailfec4f0.ts.net/api/siege/health` → `HTTP 200` (`{"status":"ok","monitor":"connected",...}`)
+  - `GET https://docker.tailfec4f0.ts.net/api/siege/cases` → `HTTP 401`
+  - `GET https://docker.tailfec4f0.ts.net/` → `HTTP 200` (`assets/siege-fN9T5-Ne.js`, `assets/siege-B54AzKp5.css`)
 
 ### Known Limitations & Warnings
 - Pytest emits 1 pre-existing `StarletteDeprecationWarning` (`httpx` vs `httpx2`) and 4 `SADeprecationWarning`s from `mode=memory&cache=shared&uri=true` SQLite test URLs.

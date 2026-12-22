@@ -576,9 +576,9 @@ docker compose -f compose.siege.yaml stop
 
 ---
 
-## 15. Local Feature Update — SOC Investigation Improvements (`feat/fortress-soc-improvements`)
+## 15. Feature Update — SOC Investigation Improvements (`feat/fortress-soc-improvements`)
 
-Implemented locally on branch `feat/fortress-soc-improvements` (from `8f297a7`, **not pushed or deployed to VM101 yet**). Full details, SQL migration/rollback, screenshots, and Section 8 matrix live in [FORTRESS_SOC_IMPROVEMENTS_HANDOFF.md](FORTRESS_SOC_IMPROVEMENTS_HANDOFF.md).
+Pushed to GitHub (`origin/feat/fortress-soc-improvements`, `6497042`) and **deployed/verified on VM101** (`https://docker.tailfec4f0.ts.net/`, pre-deploy DB & file backups in `/home/docker/backups/fortress-soc-20261222/`). Full details, SQL migration/rollback, backup SHA-256, screenshots, and Section 8 matrix live in [FORTRESS_SOC_IMPROVEMENTS_HANDOFF.md](FORTRESS_SOC_IMPROVEMENTS_HANDOFF.md).
 
 - **P0-1 Automatic Preliminary Context (`collect.py`, `store.py`, `api.py`):** Bounded, coalesced, offline-only `ContextCoordinator` enriches active non-synthetic cases after detections (`context_attempted` and `context_checked` columns added idempotently via `ensure_schema(engine)`). Stale background results are discarded on version mismatch; no-change repeats never bump `evidence_version`.
 - **P0-2 Investigation Snapshot (`store.py`, `playbook.py`, `main.jsx`, `siege.css`):** Unclaimed Overview panel shows `priority_reason`, separate `Wazuh severity` vs `Fortress priority`, coverage label, observed counts (never misleading zeros when unchecked), `Post-login activity: Not checked`, stale-draft notices, and a read-only preliminary assessment with clickable citations.
