@@ -10,7 +10,7 @@ VERSION = "1.0.0"
 MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 DISPOSITIONS = {
     "suspected_attempt": "Suspected attack attempt",
-    "possible_compromise": "Possible compromise — escalate",
+    "possible_compromise": "Possible compromise - escalate",
     "benign_activity": "Authorised / benign activity",
     "false_positive": "False positive",
     "insufficient_evidence": "Insufficient evidence",
@@ -114,7 +114,7 @@ def build_ai_packet(case, draft, evidence=None):
 def _clean_text(value, limit):
     if not isinstance(value, str):
         return ""
-    cleaned = value.strip()
+    cleaned = value.strip().replace("\u2014", "-")
     if not 0 < len(cleaned) <= limit or any(ord(ch) < 32 and ch not in "\n\t" for ch in cleaned):
         return ""
     return cleaned

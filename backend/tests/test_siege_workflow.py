@@ -44,7 +44,7 @@ def test_two_person_case_workflow():
         case = saved.json()
         assert case["draft"]["observations"][0] == {"text": notes[0], "citations": original_citations}
         assert case["disposition"] == "possible_compromise"
-        assert case["disposition_label"] == "Possible compromise — escalate"
+        assert case["disposition_label"] == "Possible compromise - escalate"
         assert admin.post(path + "/save", json={"version": case["version"], "summary": "Bad edit",
                                                "observations": []}).status_code == 422
         submitted = admin.post(path + "/submit", json={"version": case["version"]})
@@ -60,7 +60,9 @@ def test_two_person_case_workflow():
         assert reviewer.post(path + "/resolve", json={"version": approved.json()["version"], "reason": "Review complete"}).status_code == 200
         resolved = reviewer.get(path).json()
         assert resolved["status"] == "Resolved"
-        assert resolved["disposition_label"] == "Possible compromise — escalate"
+        assert resolved["disposition_label"] == "Possible compromise - escalate"
+        from app.siege.playbook import _clean_text
+        assert _clean_text("a \u2014 b", 50) == "a - b"
         assert resolved["reviewer"] == "Reviewer"
         reviewer_id = reviewer.get("/api/siege/me").json()["id"]
         assert admin.post(f"/api/siege/team/{reviewer_id}/revoke").status_code == 200

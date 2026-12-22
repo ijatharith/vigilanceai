@@ -83,27 +83,27 @@ test("tabTitle counts New for analysts, review queue for reviewers", () => {
 
 test("toastText matches the spec copy", () => {
   const k = c("a");
-  assert.equal(toastText("horn", {case: k}), "War horn — new High case on lab-gateway-01 from 192.0.2.10");
-  assert.equal(toastText("dragon", {case: c("b", "New", "Critical", {source_ip: null})}), "Dragon roar — new Critical case on lab-gateway-01 from unknown source");
-  assert.equal(toastText("bell", {case: k}), "Bell — case on lab-gateway-01 is ready for your review");
-  assert.equal(toastText("sword", {case: k}), "Sword drawn — you claimed the case on lab-gateway-01");
-  assert.equal(toastText("shimmer"), "Shimmer — AI draft started");
-  assert.equal(toastText("chime", {case: k}), "Chime — draft ready on lab-gateway-01");
-  assert.equal(toastText("click", {action: "save"}), "Click — draft saved");
-  assert.equal(toastText("click", {action: "comment"}), "Click — comment added");
-  assert.equal(toastText("click", {action: "refresh"}), "Click — evidence refreshed");
-  assert.equal(toastText("clang"), "Cage clang — submitted for review");
-  assert.equal(toastText("rattle"), "Rattle — changes requested");
-  assert.equal(toastText("fanfare"), "Fanfare — draft approved");
-  assert.equal(toastText("victory"), "Victory — case resolved");
-  assert.equal(toastText("reminder", {case: c("b", "New", "Critical"), minutes: 10}), "Reminder — Critical case on lab-gateway-01 unclaimed for 10 min");
-  assert.equal(toastText("reminder", {cases: [k, k, k]}), "Reminder — 3 cases still unclaimed");
+  assert.equal(toastText("horn", {case: k}), "War horn - new High case on lab-gateway-01 from 192.0.2.10");
+  assert.equal(toastText("dragon", {case: c("b", "New", "Critical", {source_ip: null})}), "Dragon roar - new Critical case on lab-gateway-01 from unknown source");
+  assert.equal(toastText("bell", {case: k}), "Bell - case on lab-gateway-01 is ready for your review");
+  assert.equal(toastText("sword", {case: k}), "Sword drawn - you claimed the case on lab-gateway-01");
+  assert.equal(toastText("shimmer"), "Shimmer - AI draft started");
+  assert.equal(toastText("chime", {case: k}), "Chime - draft ready on lab-gateway-01");
+  assert.equal(toastText("click", {action: "save"}), "Click - draft saved");
+  assert.equal(toastText("click", {action: "comment"}), "Click - comment added");
+  assert.equal(toastText("click", {action: "refresh"}), "Click - evidence refreshed");
+  assert.equal(toastText("clang"), "Cage clang - submitted for review");
+  assert.equal(toastText("rattle"), "Rattle - changes requested");
+  assert.equal(toastText("fanfare"), "Fanfare - draft approved");
+  assert.equal(toastText("victory"), "Victory - case resolved");
+  assert.equal(toastText("reminder", {case: c("b", "New", "Critical"), minutes: 10}), "Reminder - Critical case on lab-gateway-01 unclaimed for 10 min");
+  assert.equal(toastText("reminder", {cases: [k, k, k]}), "Reminder - 3 cases still unclaimed");
   assert.equal(toastText("buzz"), null);
 });
 
 test("toastText without case details does not crash", () => {
-  assert.equal(toastText("horn"), "War horn — new case");
-  assert.equal(toastText("sword"), "Sword drawn — you claimed the case");
+  assert.equal(toastText("horn"), "War horn - new case");
+  assert.equal(toastText("sword"), "Sword drawn - you claimed the case");
 });
 
 test("shouldNotify only when enabled, granted and tab in background", () => {

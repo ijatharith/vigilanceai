@@ -87,7 +87,7 @@ async function main() {
     await reviewer.getByRole("button", { name: asset }).first().click();
     const review = openPanel(reviewer);
     await review.getByText("Investigation outcome").waitFor();
-    await review.getByText("Possible compromise — escalate").first().waitFor();
+    await review.getByText("Possible compromise - escalate").first().waitFor();
     await review.getByText("The analyst reviewed the evidence and verified the scope.", { exact: true }).waitFor();
     await review.getByLabel("Reason").fill("Verified evidence for the same account and endpoint.");
     await button(review, "Approve draft").click();

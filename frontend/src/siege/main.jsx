@@ -46,7 +46,7 @@ const statusBadgeClass = (value) => "badge status status-" + slug(value);
 
 const DISPOSITIONS = [
   {id: "suspected_attempt", label: "Suspected attack attempt", help: "Evidence suggests an attempt, without establishing compromise."},
-  {id: "possible_compromise", label: "Possible compromise — escalate", help: "Evidence warrants further investigation; compromise is not confirmed."},
+  {id: "possible_compromise", label: "Possible compromise - escalate", help: "Evidence warrants further investigation; compromise is not confirmed."},
   {id: "benign_activity", label: "Authorised / benign activity", help: "Analyst has a documented legitimate explanation."},
   {id: "false_positive", label: "False positive", help: "The detection does not represent malicious activity (not merely a failed attempt)."},
   {id: "insufficient_evidence", label: "Insufficient evidence", help: "Available information cannot support a stronger conclusion."},
@@ -783,6 +783,7 @@ function App() {
     </aside>}
     {session&&view&&<div className="dialog-back"><section className="dialog glass" aria-label={view==="cases"?"Case list":"Team and setup"}>
       <div className="dialog-head"><h1>{view==="cases"?"Cases":"Team & setup"}</h1><button className="icon" aria-label="Close list" onClick={()=>setView(null)}><Icon name="close" size={16}/></button></div>
+      <div className="dialog-body">
       {error&&<p className="error" role="alert">{error}</p>}
       {view==="cases"?<><div className="tabs">{[["active","Active cases"],["review","Awaiting review"],["history","Case history"]].map(([key,label])=><button key={key} aria-pressed={mode===key} onClick={()=>showList(key)}>{label}</button>)}</div>
       <div className="queue-controls" aria-label="Filter and sort cases">
@@ -927,7 +928,7 @@ function App() {
         <form onSubmit={e=>{e.preventDefault();saveWazuhLink(wazuhUrl,wazuhNote);}}>
           <label>Dashboard URL<input type="url" maxLength={255} placeholder="https://100.x.x.x/" value={wazuhUrl} onChange={e=>setWazuhUrl(e.target.value)}/></label>
           <label>Access note (optional)<input type="text" maxLength={280} placeholder="Requires Tailscale · Accept lab TLS cert" value={wazuhNote} onChange={e=>setWazuhNote(e.target.value)}/></label>
-          <p className="hint">Do not store passwords or credentials here — use your browser password manager.</p>
+          <p className="hint">Do not store passwords or credentials here - use your browser password manager.</p>
           <div className="actions"><button className="primary" disabled={busy}>Save link</button>{snapshot.wazuh?.url&&<button type="button" disabled={busy} onClick={()=>saveWazuhLink("","")}>Clear</button>}{wazuhSaved&&<span className="meta-line">{wazuhSaved}</span>}</div>
         </form>
       </section>
@@ -937,9 +938,10 @@ function App() {
         <div className="actions"><button onClick={()=>fixture("failed_only")}>Add High demo case</button><button onClick={()=>fixture("possible_access")}>Add Critical demo case</button><button className="danger" disabled={busy} onClick={clearDemoCases}>Clear demo cases</button></div>
       </section>
       </>}
+      </div>
     </section></div>}
-    <div className={"toasts"+(selected||view?" beside-panel":"")} role="status" aria-live="polite">{toasts.map(t=>{const at=t.text.indexOf(" — ");
-      return <p key={t.id} className="toast glass">{at>0?<><strong>{t.text.slice(0,at)}</strong> — {t.text.slice(at+3)}</>:t.text}</p>;})}</div>
+    <div className={"toasts"+(selected||view?" beside-panel":"")} role="status" aria-live="polite">{toasts.map(t=>{const at=t.text.indexOf(" - ");
+      return <p key={t.id} className="toast glass">{at>0?<><strong>{t.text.slice(0,at)}</strong> - {t.text.slice(at+3)}</>:t.text}</p>;})}</div>
   </>;
 }
 

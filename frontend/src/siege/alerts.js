@@ -61,25 +61,25 @@ export function tabTitle(cases, me, base = BASE_TITLE) {
 const on = (item) => item?.endpoint_name ? ` on ${item.endpoint_name}` : "";
 const CLICKS = {save: "draft saved", comment: "comment added", refresh: "evidence refreshed"};
 
-/** Caption — message for a sound (or "reminder"); null when the event has no pop-up. */
+/** Caption - message for a sound (or "reminder"); null when the event has no pop-up. */
 export function toastText(kind, detail = {}) {
   const item = detail.case;
   const from = item ? ` from ${item.source_ip || "unknown source"}` : "";
   switch (kind) {
-    case "horn": return item ? `War horn — new High case${on(item)}${from}` : "War horn — new case";
-    case "dragon": return item ? `Dragon roar — new Critical case${on(item)}${from}` : "Dragon roar — new case";
-    case "bell": return `Bell — case${on(item)} is ready for your review`;
-    case "sword": return `Sword drawn — you claimed the case${on(item)}`;
-    case "shimmer": return "Shimmer — AI draft started";
-    case "chime": return `Chime — draft ready${on(item)}`;
-    case "click": return `Click — ${CLICKS[detail.action] || "saved"}`;
-    case "clang": return "Cage clang — submitted for review";
-    case "rattle": return "Rattle — changes requested";
-    case "fanfare": return "Fanfare — draft approved";
-    case "victory": return "Victory — case resolved";
+    case "horn": return item ? `War horn - new High case${on(item)}${from}` : "War horn - new case";
+    case "dragon": return item ? `Dragon roar - new Critical case${on(item)}${from}` : "Dragon roar - new case";
+    case "bell": return `Bell - case${on(item)} is ready for your review`;
+    case "sword": return `Sword drawn - you claimed the case${on(item)}`;
+    case "shimmer": return "Shimmer - AI draft started";
+    case "chime": return `Chime - draft ready${on(item)}`;
+    case "click": return `Click - ${CLICKS[detail.action] || "saved"}`;
+    case "clang": return "Cage clang - submitted for review";
+    case "rattle": return "Rattle - changes requested";
+    case "fanfare": return "Fanfare - draft approved";
+    case "victory": return "Victory - case resolved";
     case "reminder":
-      if (detail.cases?.length > 1) return `Reminder — ${detail.cases.length} cases still unclaimed`;
-      return `Reminder — ${item?.priority ? item.priority + " " : ""}case${on(item)} unclaimed for ${detail.minutes} min`;
+      if (detail.cases?.length > 1) return `Reminder - ${detail.cases.length} cases still unclaimed`;
+      return `Reminder - ${item?.priority ? item.priority + " " : ""}case${on(item)} unclaimed for ${detail.minutes} min`;
     default: return null;
   }
 }
