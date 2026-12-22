@@ -1387,6 +1387,11 @@ export function createScene(canvas, onPositions) {
         cageDrop: isCaged ? 1 : 0,
         cageDropping: false,
         rattleTimer: 0,
+        evolving: false,
+        evolveT: 0,
+        evolveBurst: false,
+        evolveStartX: startX,
+        evolveStartY: startY,
         dissolving: false, dissolveT: 0
       };
     }
@@ -1634,6 +1639,32 @@ export function createScene(canvas, onPositions) {
       wctx.fillRect(ix + hw - len, iy + hh - 2, len, 2); wctx.fillRect(ix + hw - 2, iy + hh - len, 2, len);
     }
 
+    function drawSproutingWings(cx, cy, growth, scale = 0.78) {
+      const g = Math.max(0, Math.min(1, growth));
+      if (g <= 0.02) return;
+      const ease = 1 - Math.pow(1 - g, 2);
+      const flap = Math.sin(frameTick * 0.38) * 5 * ease;
+      const ix = Math.round(cx), iy = Math.round(cy);
+      [-1, 1].forEach(dir => {
+        const shX = ix + dir * Math.round(8 * scale);
+        const shY = iy - Math.round(2 * scale);
+        const elX = shX + dir * Math.round((12 + 16 * ease) * scale);
+        const elY = shY - Math.round((8 + 20 * ease) * scale - flap * 0.5);
+        const tipX = shX + dir * Math.round((18 + 38 * ease) * scale);
+        const tipY = shY - Math.round((12 + 30 * ease) * scale - flap);
+        const midX = shX + dir * Math.round((16 + 32 * ease) * scale);
+        const midY = shY + Math.round((2 - 8 * ease) * scale + flap * 0.4);
+        const lowX = shX + dir * Math.round((10 + 18 * ease) * scale);
+        const lowY = shY + Math.round((10 + 6 * ease) * scale);
+        pxPoly(wctx, [[shX, shY], [elX, elY], [tipX, tipY], [midX, midY], [lowX, lowY]], '#7a251c');
+        pxPoly(wctx, [[elX, elY], [tipX - dir * 3, tipY + 4], [midX - dir * 2, midY], [lowX, lowY - 2]], '#c44929');
+        pxPoly(wctx, [[elX, elY + 2], [tipX - dir * 8, tipY + 8], [midX - dir * 6, midY - 1]], '#e87f3c');
+        pxLine(wctx, shX, shY, elX, elY, Math.max(1.5, 3.2 * scale), '#8f312b');
+        pxLine(wctx, elX, elY, tipX, tipY, Math.max(1.2, 2.5 * scale), '#c44c33');
+        pxLine(wctx, elX, elY, midX, midY, Math.max(1, 1.8 * scale), '#8f312b');
+      });
+    }
+
     function drawBakedEntity(c, vs, castle) {
       if (vs.dissolving) wctx.globalAlpha = Math.max(0, 1 - vs.dissolveT);
 
@@ -1664,7 +1695,17 @@ export function createScene(canvas, onPositions) {
         drawIronCageBack(cageCx, cageFloorY);
 
         // Layer 2: Compact caged sprite seated squarely ON TOP OF iron floor plinth
-        const bank = c.attackerType === 'dragon' ? SPRITES.dragon.caged : SPRITES.ogre.caged;
+        const evolveCage = vs.evolving && vs.evolveT < 0.5;
+        if (vs.evolving) {
+          const glow = evolveCage ? 0.14 + vs.evolveT * 0.48 : Math.max(0, 0.46 * (1 - (vs.evolveT - 0.5) / 0.5));
+          if (glow > 0.02) {
+            drawPixelSteppedGlow(wctx, cageCx, cageFloorTopY - 20, Math.round(18 + glow * 26),
+              `rgba(255, 248, 196, ${(glow * 0.8).toFixed(2)})`,
+              `rgba(234, 88, 12, ${(glow * 0.55).toFixed(2)})`, null);
+          }
+          if (evolveCage) drawSproutingWings(cageCx, cageFloorTopY - 20, vs.evolveT / 0.5, 0.55);
+        }
+        const bank = (c.attackerType === 'dragon' && !evolveCage) ? SPRITES.dragon.caged : SPRITES.ogre.caged;
         const spr = bank[Math.floor(vs.animFrame * 0.45) % bank.length];
         const drawX = Math.round(cageCx - spr.width * 0.5);
         const drawY = Math.round(cageFloorTopY - spr.height + 1);
@@ -1685,7 +1726,17 @@ export function createScene(canvas, onPositions) {
       }
 
       if (isNetted && !vs.netProjectile && !vs.falling) {
-        const isDragon = c.attackerType === 'dragon';
+        const evolveNet = vs.evolving && vs.evolveT < 0.5;
+        if (vs.evolving) {
+          const glow = evolveNet ? 0.14 + vs.evolveT * 0.48 : Math.max(0, 0.46 * (1 - (vs.evolveT - 0.5) / 0.5));
+          if (glow > 0.02) {
+            drawPixelSteppedGlow(wctx, vs.x, vs.y - 20, Math.round(18 + glow * 26),
+              `rgba(255, 248, 196, ${(glow * 0.8).toFixed(2)})`,
+              `rgba(234, 88, 12, ${(glow * 0.55).toFixed(2)})`, null);
+          }
+          if (evolveNet) drawSproutingWings(vs.x, vs.y - 20, vs.evolveT / 0.5, 0.55);
+        }
+        const isDragon = c.attackerType === 'dragon' && !evolveNet;
         const bank = isDragon ? SPRITES.dragon.caged : SPRITES.ogre.caged;
         const spr = bank[Math.floor(vs.animFrame * 0.5) % bank.length];
         const drawX = Math.round(vs.x - spr.width * 0.5);
@@ -1706,7 +1757,41 @@ export function createScene(canvas, onPositions) {
         return;
       }
 
-      if (c.attackerType === 'dragon') {
+      if (vs.evolving) {
+        if (vs.evolveT < 0.5) {
+          const p = vs.evolveT / 0.5;
+          const wobble = state.motionPaused ? 0 : Math.round(Math.sin(frameTick * 1.9) * 1.8);
+          drawPixelSteppedGlow(wctx, vs.x, vs.y - 26, Math.round(24 + p * 30),
+            `rgba(255, 248, 196, ${(0.16 + p * 0.34).toFixed(2)})`,
+            `rgba(234, 88, 12, ${(0.12 + p * 0.24).toFixed(2)})`, null);
+          drawSproutingWings(vs.x + wobble, vs.y - 28, Math.min(1, vs.evolveT / 0.44), 0.78);
+          const spr = SPRITES.ogre.roar[0];
+          const drawScale = vs.scale * 0.72;
+          wctx.save();
+          wctx.translate(Math.round(vs.x + wobble), Math.round(vs.y - 24));
+          wctx.scale(drawScale, drawScale);
+          wctx.drawImage(spr, -Math.round(spr.width * 0.5), -Math.round(spr.height * 0.5));
+          wctx.restore();
+          vs.hitX = vs.x; vs.hitY = vs.y - 24; vs.hitR = 34;
+        } else {
+          const q = (vs.evolveT - 0.5) / 0.5;
+          const aura = Math.max(0, 0.55 * (1 - q));
+          if (aura > 0.03) {
+            drawPixelSteppedGlow(wctx, vs.x, vs.y, Math.round(28 + (1 - q) * 34),
+              `rgba(255, 248, 196, ${(aura * 0.85).toFixed(2)})`,
+              `rgba(234, 88, 12, ${(aura * 0.55).toFixed(2)})`, null);
+          }
+          const bank = vs.evolveT < 0.68 ? SPRITES.dragon.roar : SPRITES.dragon.fly;
+          const spr = bank[Math.floor(vs.animFrame) % bank.length];
+          const drawScale = vs.scale * 0.72;
+          wctx.save();
+          wctx.translate(Math.round(vs.x), Math.round(vs.y));
+          wctx.scale(drawScale * vs.facing, drawScale);
+          wctx.drawImage(spr, -Math.round(spr.width * 0.5), -Math.round(spr.height * 0.5));
+          wctx.restore();
+          vs.hitX = vs.x; vs.hitY = vs.y - 2; vs.hitR = 34 * Math.min(1.25, vs.scale);
+        }
+      } else if (c.attackerType === 'dragon') {
         let bank = SPRITES.dragon.fly;
         if (vs.falling) bank = SPRITES.dragon.net;
         else if (vs.attackPhase === 'inhale') bank = SPRITES.dragon.inhale;
@@ -1834,7 +1919,47 @@ export function createScene(canvas, onPositions) {
           return;
         }
 
-        if (c.status === STATUS.NEW && !vs.netProjectile && !vs.falling) {
+        if (vs.evolving) {
+          if (state.motionPaused) {
+            vs.evolving = false; vs.evolveT = 0; vs.evolveBurst = false; vs.scale = 1;
+          } else {
+            vs.evolveT = Math.min(1, vs.evolveT + 0.0095);
+            if (vs.evolveT < 0.75 && frameTick % 4 === 0) {
+              spawnParticles(vs.x + (Math.random() - 0.5) * 26, vs.y - 18, 3, ['#fff8c4', '#f2a833', '#ea580c', '#dc2626'], 1.4, true, -0.02);
+            }
+            if (vs.evolveT >= 0.5 && !vs.evolveBurst) {
+              vs.evolveBurst = true;
+              cam.shake = Math.max(cam.shake, 5.2);
+              spawnParticles(vs.x, vs.y - 18, 28, ['#fff8c4', '#f2a833', '#ea580c', '#dc2626'], 2.8, true, 0.02);
+            }
+            if (c.status === STATUS.NEW) {
+              if (vs.evolveT < 0.52) {
+                vs.x = vs.evolveStartX;
+                vs.y = vs.evolveStartY;
+                vs.behindTower = false;
+                vs.scale = 1;
+              } else {
+                const lift = 1 - Math.pow(1 - (vs.evolveT - 0.52) / 0.48, 3);
+                const targetX = castle.orbitCenter.x + Math.cos(vs.orbitAngle) * castle.orbitRx;
+                const targetY = castle.orbitCenter.y + Math.sin(vs.orbitAngle) * castle.orbitRy;
+                const liftFromY = vs.evolveStartY - 24;
+                vs.x = vs.evolveStartX + (targetX - vs.evolveStartX) * lift;
+                vs.y = liftFromY + (targetY - liftFromY) * lift;
+                vs.facing = targetX < vs.evolveStartX ? -1 : 1;
+                vs.behindTower = false;
+                vs.scale = 0.85 + 0.19 * lift;
+                if (frameTick % 3 === 0) {
+                  spawnParticles(vs.x, vs.y + 6, 2, ['#f2a833', '#ea580c', '#dc2626'], 1.0, false, 0.01);
+                }
+              }
+            }
+            if (vs.evolveT >= 1) {
+              vs.evolving = false; vs.evolveT = 0; vs.evolveBurst = false; vs.attackPhase = 'fly';
+            }
+          }
+        }
+
+        if (c.status === STATUS.NEW && !vs.netProjectile && !vs.falling && !vs.evolving) {
           if (c.attackerType === 'dragon') {
             if (!state.motionPaused) vs.orbitAngle += 0.021;
             const cosA = Math.cos(vs.orbitAngle);
@@ -2155,6 +2280,19 @@ export function createScene(canvas, onPositions) {
             const slot = computeGroundedSlot(castle, groundedIdx, isCaged);
             sprite.padX = slot.x;
             sprite.padY = slot.y;
+          }
+          if (old.attackerType === 'ogre' && c.attackerType === 'dragon' && !state.motionPaused) {
+            sprite.evolving = true;
+            sprite.evolveT = 0;
+            sprite.evolveBurst = false;
+            sprite.arriving = false;
+            sprite.evolveStartX = sprite.x;
+            sprite.evolveStartY = sprite.y;
+            if (c.status === STATUS.REVIEW || c.status === STATUS.REVISION || c.status === STATUS.APPROVED) {
+              sprite.rattleTimer = 36;
+            }
+            cam.shake = Math.max(cam.shake, 3.8);
+            spawnParticles(sprite.x, sprite.y - 24, 18, ['#fff8c4', '#f2a833', '#ea580c', '#dc2626'], 2.2, true, 0.02);
           }
           if (old.status !== c.status) {
             if (c.status === STATUS.INVESTIGATING && old.status === STATUS.NEW) {
