@@ -43,6 +43,13 @@ const eventBadgeClass = (action) => {
 };
 const slug = (value) => String(value || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const statusBadgeClass = (value) => "badge status status-" + slug(value);
+const fortressState = (list) => {
+  if (!list.length) return {cls: "clear", label: "No active cases"};
+  const active = list.filter(c => c.status === "New");
+  if (active.some(c => c.priority === "Critical")) return {cls: "critical", label: "Critical threat active"};
+  if (active.some(c => c.priority === "High")) return {cls: "high", label: "High threat active"};
+  return {cls: "contained", label: "Contained - under review or investigation"};
+};
 const timelineLabel = (a) => ({
   claim: "Case claimed",
   save: "Draft saved",
@@ -719,10 +726,17 @@ function App() {
       const hit=frame.current.cases.find(item=>Math.hypot(e.clientX-item.x,e.clientY-item.y)<49);
       if(hit)openCase(hit.id);
     }}/>
-    <div className="world-labels" ref={labels}>{snapshot.endpoints.map(e=><button key={e.id} id={"fortress-"+e.id} className="fortress-label"
-      onClick={()=>{const first=snapshot.cases.find(c=>c.endpoint===e.id);if(first)openCase(first.id);else showList("active");}}>
-      <i/> <span>{e.name}</span> <b className="mono">{snapshot.cases.filter(c=>c.endpoint===e.id).length}</b>
-    </button>)}</div>
+    <div className="world-labels" ref={labels}>{snapshot.endpoints.map(e=>{
+      const epCases=snapshot.cases.filter(c=>c.endpoint===e.id);
+      const st=fortressState(epCases);
+      const pick=epCases.find(c=>c.status==="New"&&c.priority==="Critical")||epCases.find(c=>c.status==="New"&&c.priority==="High")||epCases[0];
+      return <button key={e.id} id={"fortress-"+e.id} className={"fortress-label state-"+st.cls}
+        title={`${e.name} - ${st.label} (${epCases.length})`}
+        aria-label={`${e.name}, ${epCases.length} ${epCases.length===1?"case":"cases"}, ${st.label}`}
+        onClick={()=>{if(pick)openCase(pick.id);else showList("active");}}>
+        <i aria-hidden="true"/> <span>{e.name}</span> <b className="mono">{epCases.length}</b>
+      </button>;
+    })}</div>
     <header className="hud"><div className="brand"><span className="brand-mark"><Icon name="brand" size={18}/></span> Vigilance <small>Fortress</small></div>
       {session&&<><span className={"connection "+status} role="status"><i/>{({connected:"Wazuh connected",unavailable:"Wazuh unavailable",offline:"Connection lost - retrying",no_endpoints:"Select endpoints",waiting:"Waiting for Wazuh"})[status]||"Wazuh pending"}</span>
       {snapshot.wazuh?.url?<a className="wazuh-link" href={snapshot.wazuh.url} target="_blank" rel="noopener noreferrer" title={snapshot.wazuh.note||"Open Wazuh Dashboard"}>Wazuh <Icon name="external" size={13}/></a>:session.role==="admin"&&<button type="button" className="wazuh-link-btn" onClick={team}>+ Wazuh link</button>}
