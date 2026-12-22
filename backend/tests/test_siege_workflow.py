@@ -639,3 +639,36 @@ def test_poll_rechecks_recent_active_case_for_late_success(monkeypatch):
             assert db.get(Case, "c-old").linked_success is False
 
     asyncio.run(run())
+
+
+def test_normalize_accepts_sshd_rule_40112_as_success_context():
+    from app.siege.store import Base, Endpoint, connect, ingest, normalize
+
+    engine, sessions = connect("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessions.begin() as db:
+        db.add(Endpoint(id="006", name="lab-linux", active=True, synthetic=False))
+
+    sshd_40112 = {
+        "_index": "wazuh-alerts-4.x-fixture",
+        "_id": "ok-40112",
+        "_source": {
+            "timestamp": "2026-12-22T10:24:27.972+0000",
+            "agent": {"id": "006"},
+            "rule": {"id": "40112", "level": 12, "groups": ["syslog", "attacks"]},
+            "decoder": {"name": "sshd"},
+            "data": {"srcip": "192.0.2.10", "dstuser": "target"},
+        },
+    }
+    pam_40112 = {
+        **sshd_40112,
+        "_id": "pam-40112",
+        "_source": {**sshd_40112["_source"], "decoder": {"name": "pam"}},
+    }
+    event = normalize(sshd_40112)
+    assert event is not None
+    assert event["kind"] == "success"
+    assert event["rule"] == "40112"
+    assert normalize(pam_40112) is None
+    with sessions.begin() as db:
+        assert ingest(db, sshd_40112) is None

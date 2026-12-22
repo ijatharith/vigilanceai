@@ -10,7 +10,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 TRIGGERS = {"5712", "5719", "5720", "5763"}
-CONTEXT = {"5715": "success", **dict.fromkeys(("5710", "5716", "5718", "5760"), "failure")}
+CONTEXT = {"5715": "success", "40112": "success", **dict.fromkeys(("5710", "5716", "5718", "5760"), "failure")}
 FIELDS = ["timestamp", "agent.id", "rule.id", "rule.level", "rule.groups", "decoder.name", "data.srcip", "data.srcuser", "data.dstuser"]
 
 
@@ -149,7 +149,7 @@ def normalize(hit):
         source = hit["_source"]
         rule, decoder = source["rule"], source["decoder"]
         rule_id, level = str(rule["id"]), int(rule["level"])
-        if decoder["name"] != "sshd" or "sshd" not in rule["groups"]:
+        if decoder["name"] != "sshd" or ("sshd" not in rule["groups"] and rule_id != "40112"):
             return None
         kind = CONTEXT.get(rule_id)
         if rule_id in TRIGGERS and 10 <= level <= 16:
