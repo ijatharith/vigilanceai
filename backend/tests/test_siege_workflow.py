@@ -128,3 +128,38 @@ def test_demo_cases_can_be_deleted_and_cleared_without_touching_live_cases():
         after = admin.get("/api/siege/cases").json()
         assert [e["id"] for e in after["endpoints"]] == ["006"]
         assert [c["id"] for c in after["cases"]] == ["live-case-0000000000000000000001"]
+
+
+def test_admin_can_invite_second_admin_and_cross_review():
+    import time
+    from app.siege.api import create_app
+
+    application = create_app("sqlite+pysqlite:///:memory:",
+                             bootstrap_token="fixture-bootstrap-token-only", secure_cookies=False)
+    with TestClient(application) as admin1, TestClient(application) as admin2, TestClient(application) as analyst:
+        assert admin1.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Admin One"}).status_code == 200
+        analyst_tok = admin1.post("/api/siege/invites", json={"role": "analyst"}).json()["token"]
+        assert analyst.post("/api/siege/join", json={"token": analyst_tok, "name": "Analyst"}).status_code == 200
+        assert analyst.post("/api/siege/invites", json={"role": "admin"}).status_code == 403
+
+        admin_tok = admin1.post("/api/siege/invites", json={"role": "admin"}).json()["token"]
+        assert admin2.post("/api/siege/join", json={"token": admin_tok, "name": "Admin Two"}).json()["role"] == "admin"
+
+        case = admin2.post("/api/siege/demo", json={"scenario": "failed_only"}).json()
+        path = f"/api/siege/cases/{case['id']}"
+        claimed = admin2.post(path + "/claim", json={"version": case["version"]})
+        assert claimed.status_code == 200
+        assert admin2.post(path + "/investigate", json={"version": claimed.json()["version"]}).status_code == 202
+        for _ in range(40):
+            case = admin2.get(path).json()
+            if case["draft"]:
+                break
+            time.sleep(0.05)
+        submitted = admin2.post(path + "/submit", json={"version": case["version"]})
+        assert submitted.status_code == 200
+
+        review = {"version": submitted.json()["version"], "decision": "approve", "reason": "Verified by peer admin"}
+        assert admin2.post(path + "/review", json=review).status_code == 403
+        approved = admin1.post(path + "/review", json=review)
+        assert approved.status_code == 200
+        assert admin1.post(path + "/resolve", json={"version": approved.json()["version"], "reason": "Closed"}).status_code == 200

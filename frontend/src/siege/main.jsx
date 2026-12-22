@@ -378,7 +378,7 @@ function App() {
       </div></>:<>
       <section className="setup-section">
         <h2>Invitations</h2>
-        <div className="actions"><button onClick={()=>adminAction("/invites",{role:"analyst"})}>Invite analyst</button><button onClick={()=>adminAction("/invites",{role:"reviewer"})}>Invite reviewer</button></div>
+        <div className="actions"><button onClick={()=>adminAction("/invites",{role:"admin"})}>Invite admin</button><button onClick={()=>adminAction("/invites",{role:"analyst"})}>Invite analyst</button><button onClick={()=>adminAction("/invites",{role:"reviewer"})}>Invite reviewer</button></div>
         {invite&&<div className="field-group">
           <label htmlFor="invite-link-input">One-time invitation link</label>
           <div className="copy-row">

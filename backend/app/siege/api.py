@@ -29,7 +29,7 @@ class Join(BaseModel):
 
 
 class Invite(BaseModel):
-    role: Literal["analyst", "reviewer"]
+    role: Literal["admin", "analyst", "reviewer"]
     member_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
