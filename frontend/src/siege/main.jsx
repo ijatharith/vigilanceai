@@ -244,7 +244,12 @@ function App() {
       frame.current = {castles,cases};
       for (const item of castles) {
         const label = labels.current?.children.namedItem("fortress-" + item.id);
-        if (label) label.style.transform = `translate(${item.x}px,${item.y}px) translateX(-50%)`;
+        if (!label) continue;
+        const pos = `translate3d(${item.x.toFixed(1)}px,${item.y.toFixed(1)}px,0) translateX(-50%)`;
+        if (label.dataset.pos !== pos) {
+          label.dataset.pos = pos;
+          label.style.transform = pos;
+        }
       }
     });
     scene.current = instance;

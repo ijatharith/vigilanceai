@@ -4,10 +4,9 @@ export function createScene(canvas, onPositions) {
     const STATUS = {NEW:'New', INVESTIGATING:'In Investigation', REVIEW:'Awaiting Review', REVISION:'Needs Revision', APPROVED:'Approved', RESOLVED:'Resolved'};
     const state = { theme: 'night', motionPaused: matchMedia('(prefers-reduced-motion: reduce)').matches };
     const CASTLES = [];
-    let cases = [], frame = 0, layout = '', positions = 0;
+    let cases = [], frame = 0, layout = '';
     function finalizeCloseCase(id) { cases = cases.filter(c => c.id !== id); delete visualStates[id]; }
     function publishPositions() {
-      if (++positions % 3) return;
       onPositions(CASTLES.map(c=>({id:c.id,...worldToScreen(c.x,c.y+28)})), cases.filter(c=>c.status!==STATUS.RESOLVED).map(c=>({id:c.id,...worldToScreen(visualStates[c.id]?.hitX || 0, visualStates[c.id]?.hitY || 0)})));
     }
     const castleSlots = [
@@ -1297,6 +1296,7 @@ export function createScene(canvas, onPositions) {
     const chimneySmoke = [];
     const castleFlash = {};
     let frameTick = 0;
+    let lastFrameTs = 0;
 
     // Gentle warm fireflies drifting across oak groves, bridge & lakeshore
     const fireflies = Array.from({ length: 28 }, (_, i) => {
@@ -1850,20 +1850,30 @@ export function createScene(canvas, onPositions) {
       wctx.globalAlpha = 1;
     }
 
-    function updateAndDrawScene() {
+    function updateAndDrawScene(ts = performance.now()) {
+      if (document.hidden) {
+        lastFrameTs = 0;
+        frame = requestAnimationFrame(updateAndDrawScene);
+        return;
+      }
+      const dt = lastFrameTs ? Math.min(0.05, Math.max(0.001, (ts - lastFrameTs) / 1000)) : 1 / 60;
+      lastFrameTs = ts;
+      const step = dt * 60;
       if (!state.motionPaused) frameTick++;
 
-      // Smooth inertia panning + chill cinematic camera lerp
+      // Smooth inertia panning + refresh-rate-independent camera damping with snap
       if (!cam.dragging && (Math.abs(cam.vx) > 0.05 || Math.abs(cam.vy) > 0.05)) {
-        cam.targetX += cam.vx;
-        cam.targetY += cam.vy;
-        cam.vx *= 0.89;
-        cam.vy *= 0.89;
+        cam.targetX += cam.vx * step;
+        cam.targetY += cam.vy * step;
+        const damp = Math.pow(0.89, step);
+        cam.vx *= damp;
+        cam.vy *= damp;
         clampCamera();
       }
-      cam.x += (cam.targetX - cam.x) * 0.085;
-      cam.y += (cam.targetY - cam.y) * 0.085;
-      cam.zoom += (cam.targetZoom - cam.zoom) * 0.085;
+      const camAlpha = 1 - Math.exp(-5.4 * dt);
+      if (Math.abs(cam.targetX - cam.x) < 0.2) cam.x = cam.targetX; else cam.x += (cam.targetX - cam.x) * camAlpha;
+      if (Math.abs(cam.targetY - cam.y) < 0.2) cam.y = cam.targetY; else cam.y += (cam.targetY - cam.y) * camAlpha;
+      if (Math.abs(cam.targetZoom - cam.zoom) < 0.001) cam.zoom = cam.targetZoom; else cam.zoom += (cam.targetZoom - cam.zoom) * camAlpha;
 
       // Update Entity State Machines
       cases.forEach(c => {
