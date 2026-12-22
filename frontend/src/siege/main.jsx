@@ -3,6 +3,7 @@ import {createRoot} from "react-dom/client";
 import {createScene} from "./scene";
 import {actionSound, createSound, draftReady} from "./sound";
 import {caseEvents, createNotifier, dueReminders, shouldNotify, tabTitle, toastText} from "./alerts";
+import {mitreName, ruleInfo, ruleSummary} from "./rules";
 import "./siege.css";
 
 const sound = createSound();
@@ -271,6 +272,12 @@ function App() {
     if (tab === "Evidence" && evidenceId) document.getElementById("evidence-"+evidenceId)?.scrollIntoView({block:"nearest"});
   }, [tab,evidenceId,selected?.id]);
 
+  function openRuleGuide(rule) {
+    const guide = document.getElementById("rule-guide-" + rule);
+    if (!guide) return;
+    guide.open = true;
+    guide.scrollIntoView({block: "nearest", behavior: "smooth"});
+  }
   function closeCase() {
     detailRequest.current++; selectedId.current = null;
     setSelected(null); setEdited(null); setReason(""); setDeleteReason(""); setError(""); scene.current?.focus(null);
@@ -634,7 +641,19 @@ function App() {
             <div className="actions"><button className="danger" disabled={busy||!deleteReason.trim()} onClick={deleteCase}>Delete case permanently</button></div>
           </section>)}
         </>}
-        {tab==="Evidence"&&<><p className="muted">Coverage: {coverageLabel(selected.context_state)}. Source records remain in Wazuh.</p>{selected.evidence.map(e=><article id={"evidence-"+e.id} key={e.id} className={"card "+(evidenceId===e.id?"highlight":"")}><h3>{e.kind} · <span className="mono">{shortId(e.id)}</span></h3><p className="meta-line"><span className="mono">{clock(e.at)}</span> · Rule <span className="mono">{e.rule}</span> · <span className="mono">L{e.level}</span></p><small className="mono evidence-path">{e.index} / {e.document}</small></article>)}</>}
+        {tab==="Evidence"&&<><p className="muted">Coverage: {coverageLabel(selected.context_state)}. Source records remain in Wazuh.</p>
+          {selected.evidence.length>0&&<section className="card rule-guide" aria-labelledby="rule-guide-title"><h2 id="rule-guide-title">What these rules mean</h2>
+            {ruleSummary(selected.evidence).map(({rule,count,info})=><details key={rule} id={"rule-guide-"+rule} className={"rule-"+info.kind}>
+              <summary><span className="mono rule-count">{count}×</span> <b className="mono">{rule}</b> {info.title}</summary>
+              <div className="rule-body">
+                <p>{info.meaning}</p>
+                {info.example&&<><p className="meta-line">{info.kind==="alarm"?"How Wazuh raises it":"Example SSH log line"}</p><code className="mono rule-example">{info.example}</code></>}
+                {info.check&&<p><strong>What to check:</strong> {info.check}</p>}
+                {!info.unknown&&<p className="meta-line">Wazuh: “{info.wazuh}” · Level {info.level} ({info.levelMeaning}){info.mitre.length>0&&<> · MITRE ATT&amp;CK: {info.mitre.map(m=>m+" "+mitreName(m)).join(", ")}</>}</p>}
+              </div>
+            </details>)}
+          </section>}
+          {selected.evidence.map(e=>{const info=ruleInfo(e.rule);return <article id={"evidence-"+e.id} key={e.id} className={"card "+(evidenceId===e.id?"highlight":"")}><h3>{e.kind} · <span className="mono">{shortId(e.id)}</span></h3><p className="meta-line"><span className="mono">{clock(e.at)}</span> · <button type="button" className="rule-link" onClick={()=>openRuleGuide(e.rule)} title="What does this rule mean?">Rule <span className="mono">{e.rule}</span> · {info.title}</button> · <span className="mono">L{e.level}</span></p><small className="mono evidence-path">{e.index} / {e.document}</small></article>;})}</>}
         {tab==="Timeline"&&<>{selected.activity.map((a,i)=><article className="card" key={i}><h3>{a.action}</h3><p className="meta-line">{a.actor} · <span className="mono">{clock(a.at)}</span></p>{a.detail.reason&&<p>{a.detail.reason}</p>}{a.detail.revision&&<p>{a.detail.revision.summary}</p>}</article>)}
           {selected.status!=="Resolved"&&<form onSubmit={e=>{e.preventDefault();perform("comment",{reason});}}><label>Comment<textarea value={reason} maxLength={1200} onChange={e=>setReason(e.target.value)} required/></label><button disabled={busy||!reason.trim()}>Add comment</button></form>}</>}
       </div>

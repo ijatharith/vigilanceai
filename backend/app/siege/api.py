@@ -727,7 +727,7 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
                         context_checked=last, context_attempted=last, linked_success=success)
             db.add(case)
             db.flush()
-            kinds = [("failure", "5716", 5)] * 12 + [("detection", "5763", 10)]
+            kinds = [("failure", "5760", 5)] * 12 + [("detection", "5763", 10)]
             if success:
                 kinds.append(("success", "5715", 3))
             for i, (kind, rule, level) in enumerate(kinds):

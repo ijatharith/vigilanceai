@@ -135,3 +135,14 @@ def test_account_delete_guards():
         assert analyst.post(f"/api/siege/team/{admin_id}/delete").status_code == 403
         assert admin.post(f"/api/siege/team/{'0' * 32}/delete").status_code == 404
         assert admin.get("/api/siege/me").status_code == 200
+
+
+def test_demo_failures_use_the_rule_its_brute_force_alarm_is_built_from():
+    # Wazuh raises 5763 from repeated 5760 failures, so demo evidence should pair them the same way.
+    app = make(shared("demo_rules"))
+    with TestClient(app) as admin:
+        join(admin, BOOT, "Admin", "admin1")
+        case = admin.post("/api/siege/demo", json={"scenario": "failed_only"}).json()
+        evidence = admin.get(f"/api/siege/cases/{case['id']}").json()["evidence"]
+        assert {e["rule"] for e in evidence if e["kind"] == "failure"} == {"5760"}
+        assert {e["rule"] for e in evidence if e["kind"] == "detection"} == {"5763"}
