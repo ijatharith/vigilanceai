@@ -3,6 +3,7 @@ import {createRoot} from "react-dom/client";
 import {createScene} from "./scene";
 import {actionSound, createSound, draftReady} from "./sound";
 import {caseEvents, createNotifier, dueReminders, shouldNotify, tabTitle, toastText} from "./alerts";
+import {mitreName, ruleInfo, ruleSummary} from "./rules";
 import "./siege.css";
 
 const sound = createSound();
@@ -22,7 +23,9 @@ const shortId = (value) => value.slice(0, 8);
 const INVITE_HOURS = [[1, "1 hour"], [4, "4 hours"], [24, "24 hours"], [72, "3 days"], [168, "7 days"]];
 const inviteCode = (value) => (value.includes("#") ? value.slice(value.lastIndexOf("#") + 1) : value).trim();
 const eventDetail = (d = {}) => {
-  const parts = [d.member, d.role, d.username && "@" + d.username, d.recovery_for && "recovery for " + d.recovery_for, d.hours && d.hours + "h"].filter(Boolean);
+  const parts = [d.member, d.role, d.username && "@" + d.username, d.recovery_for && "recovery for " + d.recovery_for, d.hours && d.hours + "h",
+    d.status && [d.endpoint, d.ip, d.account].filter(Boolean).join(" / "), d.cases_returned && d.cases_returned + " case(s) back to queue",
+    d.reason && "\u201c" + d.reason + "\u201d"].filter(Boolean);
   return parts.length ? " · " + parts.join(" · ") : "";
 };
 const slug = (value) => String(value || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -100,6 +103,8 @@ function Icon({name, size = 16, className}) {
       return <svg {...props}><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15L6 16Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/><line x1="4" y1="3.5" x2="20" y2="20.5"/></svg>;
     case "mute":
       return <svg {...props}><polygon points="4 9.5 8 9.5 13 5 13 19 8 14.5 4 14.5 4 9.5"/><line x1="16.5" y1="9.5" x2="21.5" y2="14.5"/><line x1="21.5" y1="9.5" x2="16.5" y2="14.5"/></svg>;
+    case "info":
+      return <svg {...props}><circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><circle cx="12" cy="7.5" r=".6" fill="currentColor" stroke="none"/></svg>;
     default:
       return null;
   }
@@ -165,6 +170,9 @@ function App() {
   const [inviteHours, setInviteHours] = useState(24);
   const [pending, setPending] = useState([]);
   const [events, setEvents] = useState([]);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [openInfoId, setOpenInfoId] = useState(null);
+  const [copiedDocId, setCopiedDocId] = useState(null);
   const scene = useRef(null), canvas = useRef(null), labels = useRef(null);
   const frame = useRef({castles:[], cases:[]});
   const detailRequest = useRef(0), listRequest = useRef(0), queueRequest = useRef(0);
@@ -268,14 +276,29 @@ function App() {
     if (tab === "Evidence" && evidenceId) document.getElementById("evidence-"+evidenceId)?.scrollIntoView({block:"nearest"});
   }, [tab,evidenceId,selected?.id]);
 
+  function openRuleGuide(rule) {
+    const guide = document.getElementById("rule-guide-" + rule);
+    if (!guide) return;
+    guide.open = true;
+    guide.scrollIntoView({block: "nearest", behavior: "smooth"});
+  }
   function closeCase() {
     detailRequest.current++; selectedId.current = null;
-    setSelected(null); setEdited(null); setReason(""); setError(""); scene.current?.focus(null);
+    setSelected(null); setEdited(null); setReason(""); setDeleteReason(""); setOpenInfoId(null); setCopiedDocId(null); setError(""); scene.current?.focus(null);
   }
   async function openCase(id) {
     selectedId.current = id;
-    setView(null); setSelected(null); setTab("Overview"); setEvidenceId(null); setEdited(null); setReason(""); setError("");
+    setView(null); setSelected(null); setTab("Overview"); setEvidenceId(null); setEdited(null); setReason(""); setDeleteReason(""); setOpenInfoId(null); setCopiedDocId(null); setError("");
     const data = await loadCase(id); if(data && selectedId.current===id) scene.current.focus(id);
+  }
+  async function copyDocId(id, doc) {
+    const ok = await writeClipboard(doc);
+    if (!ok) {
+      setError("Could not copy automatically. Select the document ID and copy it manually.");
+      return;
+    }
+    setCopiedDocId(id);
+    setTimeout(() => setCopiedDocId(prev => (prev === id ? null : prev)), 2000);
   }
   async function perform(action, payload={}) {
     setBusy(true); setError("");
@@ -383,6 +406,23 @@ function App() {
       await refresh();
     } catch (e) { sound.play("buzz"); setError(e.message); }
     finally { setBusy(false); }
+  }
+  async function deleteCase() {
+    if (!confirm("Delete this case permanently for everyone? This can't be undone.")) return;
+    const id = selected.id;
+    setBusy(true); setError("");
+    try {
+      await api("/cases/" + id + "/delete", {version: selected.version, reason: deleteReason});
+      setQueueData(q => ({...q, cases: q.cases.filter(c => c.id !== id), total: Math.max(0, q.total - 1)}));
+      setRemoved(list => list.filter(c => c.id !== id));
+      closeCase();
+      await refresh();
+    } catch (e) { sound.play("buzz"); setError(e.message); }
+    finally { setBusy(false); }
+  }
+  function deleteMember(m) {
+    if (!confirm("Delete " + m.name + "'s account permanently? They can't sign in again, and their unfinished cases go back to the queue. This can't be undone.")) return;
+    adminAction("/team/" + m.id + "/delete", {});
   }
   async function clearDemoCases() {
     setBusy(true); setError("");
@@ -607,9 +647,26 @@ function App() {
             <button className="primary" disabled={busy||!reason.trim()} onClick={()=>perform("review",{reason,decision:"approve"})}>Approve draft</button>
             <button disabled={busy||!reason.trim()} onClick={()=>perform("review",{reason,decision:"revise"})}>Request changes</button></>}</div>
           </section>}
-          {session.role==="admin"&&selected.synthetic&&<div className="actions"><button className="danger" disabled={busy} onClick={()=>deleteDemoCase(selected.id)}>Delete demo case</button></div>}
+          {session.role==="admin"&&(selected.synthetic?<div className="actions"><button className="danger" disabled={busy} onClick={()=>deleteDemoCase(selected.id)}>Delete demo case</button></div>:
+          <section className="card danger-zone"><h2>Delete case</h2>
+            <p className="meta-line">Removes this case, its evidence links and its timeline for everyone. The same Wazuh alerts won't reopen it. This can't be undone.</p>
+            <label>Reason for deleting<textarea value={deleteReason} maxLength={1200} onChange={e=>setDeleteReason(e.target.value)}/></label>
+            <div className="actions"><button className="danger" disabled={busy||!deleteReason.trim()} onClick={deleteCase}>Delete case permanently</button></div>
+          </section>)}
         </>}
-        {tab==="Evidence"&&<><p className="muted">Coverage: {coverageLabel(selected.context_state)}. Source records remain in Wazuh.</p>{selected.evidence.map(e=><article id={"evidence-"+e.id} key={e.id} className={"card "+(evidenceId===e.id?"highlight":"")}><h3>{e.kind} · <span className="mono">{shortId(e.id)}</span></h3><p className="meta-line"><span className="mono">{clock(e.at)}</span> · Rule <span className="mono">{e.rule}</span> · <span className="mono">L{e.level}</span></p><small className="mono evidence-path">{e.index} / {e.document}</small></article>)}</>}
+        {tab==="Evidence"&&<><p className="muted">Coverage: {coverageLabel(selected.context_state)}. Source records remain in Wazuh.</p>
+          {selected.evidence.length>0&&<section className="card rule-guide" aria-labelledby="rule-guide-title"><h2 id="rule-guide-title">What these rules mean</h2>
+            {ruleSummary(selected.evidence).map(({rule,count,info})=><details key={rule} id={"rule-guide-"+rule} className={"rule-"+info.kind}>
+              <summary><span className="mono rule-count">{count}×</span> <b className="mono">{rule}</b> {info.title}</summary>
+              <div className="rule-body">
+                <p>{info.meaning}</p>
+                {info.example&&<><p className="meta-line">{info.kind==="alarm"?"How Wazuh raises it":"Example SSH log line"}</p><code className="mono rule-example">{info.example}</code></>}
+                {info.check&&<p><strong>What to check:</strong> {info.check}</p>}
+                {!info.unknown&&<p className="meta-line">Wazuh: “{info.wazuh}” · Level {info.level} ({info.levelMeaning}){info.mitre.length>0&&<> · MITRE ATT&amp;CK: {info.mitre.map(m=>m+" "+mitreName(m)).join(", ")}</>}</p>}
+              </div>
+            </details>)}
+          </section>}
+          {selected.evidence.map(e=>{const info=ruleInfo(e.rule);return <article id={"evidence-"+e.id} key={e.id} className={"card "+(evidenceId===e.id?"highlight":"")}><h3>{e.kind} · <span className="mono">{shortId(e.id)}</span></h3><p className="meta-line"><span className="mono">{clock(e.at)}</span> · <button type="button" className="rule-link" onClick={()=>openRuleGuide(e.rule)} title="What does this rule mean?">Rule <span className="mono">{e.rule}</span> · {info.title}</button> · <span className="mono">L{e.level}</span></p><div className="evidence-ref-row"><small className="mono evidence-path">{e.index} / {e.document}</small><span className={"info-wrap"+(openInfoId===e.id?" open":"")}><button type="button" className="info-btn" aria-label="What is this Wazuh reference?" aria-expanded={openInfoId===e.id} onClick={()=>setOpenInfoId(openInfoId===e.id?null:e.id)}><Icon name="info" size={14}/></button><div className="info-pop" role="tooltip"><strong>Wazuh source reference (index / _id)</strong><p>Daily Wazuh index and unique document <span className="mono">_id</span>. Search this ID in Wazuh Dashboard to inspect the original raw alert.</p><button type="button" className="info-copy" onClick={()=>copyDocId(e.id,e.document)}>{copiedDocId===e.id?"Copied _id":"Copy _id"}</button></div></span></div></article>;})}</>}
         {tab==="Timeline"&&<>{selected.activity.map((a,i)=><article className="card" key={i}><h3>{a.action}</h3><p className="meta-line">{a.actor} · <span className="mono">{clock(a.at)}</span></p>{a.detail.reason&&<p>{a.detail.reason}</p>}{a.detail.revision&&<p>{a.detail.revision.summary}</p>}</article>)}
           {selected.status!=="Resolved"&&<form onSubmit={e=>{e.preventDefault();perform("comment",{reason});}}><label>Comment<textarea value={reason} maxLength={1200} onChange={e=>setReason(e.target.value)} required/></label><button disabled={busy||!reason.trim()}>Add comment</button></form>}</>}
       </div>
@@ -683,12 +740,14 @@ function App() {
                 <span className={"badge status "+(m.active?"status-active":"status-revoked")}>{m.active?"Active":"Revoked"}</span>
               </span>
             </div>
-            <div className="member-action">{m.id===session.id?<span className="muted">You</span>:m.active?<button onClick={()=>adminAction("/team/"+m.id+"/revoke",{})}>Revoke</button>:<button onClick={()=>adminAction("/invites",{role:m.role,member_id:m.id,hours:inviteHours})}>Invite to recover</button>}</div>
+            <div className="member-action">{m.id===session.id?<span className="muted">You</span>:<>
+              {m.active?<button onClick={()=>adminAction("/team/"+m.id+"/revoke",{})}>Revoke</button>:<button onClick={()=>adminAction("/invites",{role:m.role,member_id:m.id,hours:inviteHours})}>Invite to recover</button>}
+              <button className="danger" onClick={()=>deleteMember(m)} aria-label={"Delete "+m.name}>Delete</button></>}</div>
           </div>)}
         </div>
       </section>
       <section className="setup-section">
-        <h2>Sign-in activity</h2>
+        <h2>Admin activity</h2>
         {events.length===0?<p className="muted">No activity recorded yet.</p>:<ul className="activity-log">
           {events.slice(0,25).map((e,i)=><li key={i}><span className="mono meta-line">{clock(e.at)}</span> <strong>{e.actor}</strong> {e.action}<span className="meta-line">{eventDetail(e.detail)}</span></li>)}
         </ul>}
