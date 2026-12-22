@@ -1328,9 +1328,16 @@ export function createScene(canvas, onPositions) {
       };
     }
 
+    function computeGateSlot(castle, uncontainedIdx) {
+      return {
+        x: Math.max(46, castle.gateSpot.x - uncontainedIdx * 36),
+        y: Math.min(WORLD_H - 24, castle.gateSpot.y + (uncontainedIdx % 2) * 16),
+      };
+    }
+
     function getEntitySlotOffset(c) {
       const sameEndpoint = cases.filter(x => x.endpoint === c.endpoint && x.status !== STATUS.RESOLVED);
-      const sameType = sameEndpoint.filter(x => x.attackerType === c.attackerType);
+      const sameType = sameEndpoint.filter(x => x.status === STATUS.NEW && x.attackerType === c.attackerType);
       const grounded = sameEndpoint.filter(x => x.status !== STATUS.NEW);
       return {
         idx: Math.max(0, sameType.findIndex(x => x.id === c.id)),
@@ -1355,8 +1362,9 @@ export function createScene(canvas, onPositions) {
           startX = castle.orbitCenter.x + castle.orbitRx;
           startY = castle.orbitCenter.y;
         } else {
-          startX = arrivalMode ? castle.approachStart.x : (castle.gateSpot.x - idx * 54);
-          startY = arrivalMode ? castle.approachStart.y : (castle.gateSpot.y + (idx % 2) * 18);
+          const gate = computeGateSlot(castle, idx);
+          startX = arrivalMode ? castle.approachStart.x : gate.x;
+          startY = arrivalMode ? castle.approachStart.y : gate.y;
         }
       }
 
@@ -1796,8 +1804,9 @@ export function createScene(canvas, onPositions) {
           } else {
             vs.arriveT = Math.min(1, vs.arriveT + 0.013);
             const { idx } = getEntitySlotOffset(c);
-            const destX = castle.gateSpot.x - idx * 54;
-            const destY = castle.gateSpot.y + (idx % 2) * 18;
+            const gate = computeGateSlot(castle, idx);
+            const destX = gate.x;
+            const destY = gate.y;
             vs.x = castle.approachStart.x + (destX - castle.approachStart.x) * vs.arriveT;
             vs.y = castle.approachStart.y + (destY - castle.approachStart.y) * vs.arriveT;
             vs.scale = 1;
@@ -1841,6 +1850,14 @@ export function createScene(canvas, onPositions) {
             }
           } else {
             vs.behindTower = false;
+            const { idx } = getEntitySlotOffset(c);
+            const gate = computeGateSlot(castle, idx);
+            if (state.motionPaused) {
+              vs.x = gate.x; vs.y = gate.y;
+            } else {
+              vs.x += (gate.x - vs.x) * 0.14;
+              vs.y += (gate.y - vs.y) * 0.14;
+            }
             if (!state.motionPaused) {
               vs.phaseTimer--;
               if (vs.phaseTimer <= 0) {
@@ -1849,7 +1866,7 @@ export function createScene(canvas, onPositions) {
                 } else if (vs.attackPhase === 'windup') {
                   vs.attackPhase = 'smash'; vs.phaseTimer = 14;
                   cam.shake = Math.max(cam.shake, 3.6);
-                  spawnParticles(castle.x - 24, castle.y - 4, 18, ['#98a5b5', '#e8c67c', '#754e34', '#fff6d1'], 2.4);
+                  spawnParticles(Math.min(castle.x - 20, vs.x + 28), vs.y - 4, 18, ['#98a5b5', '#e8c67c', '#754e34', '#fff6d1'], 2.4);
                 } else if (vs.attackPhase === 'smash') {
                   vs.attackPhase = 'roar'; vs.phaseTimer = 26;
                   spawnParticles(vs.x + 4, vs.y - 38, 6, ['#c4ccd4', '#98a5b5'], 0.9, true, -0.015);
