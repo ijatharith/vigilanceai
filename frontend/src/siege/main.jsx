@@ -22,7 +22,9 @@ const shortId = (value) => value.slice(0, 8);
 const INVITE_HOURS = [[1, "1 hour"], [4, "4 hours"], [24, "24 hours"], [72, "3 days"], [168, "7 days"]];
 const inviteCode = (value) => (value.includes("#") ? value.slice(value.lastIndexOf("#") + 1) : value).trim();
 const eventDetail = (d = {}) => {
-  const parts = [d.member, d.role, d.username && "@" + d.username, d.recovery_for && "recovery for " + d.recovery_for, d.hours && d.hours + "h"].filter(Boolean);
+  const parts = [d.member, d.role, d.username && "@" + d.username, d.recovery_for && "recovery for " + d.recovery_for, d.hours && d.hours + "h",
+    d.status && [d.endpoint, d.ip, d.account].filter(Boolean).join(" / "), d.cases_returned && d.cases_returned + " case(s) back to queue",
+    d.reason && "\u201c" + d.reason + "\u201d"].filter(Boolean);
   return parts.length ? " · " + parts.join(" · ") : "";
 };
 const slug = (value) => String(value || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -165,6 +167,7 @@ function App() {
   const [inviteHours, setInviteHours] = useState(24);
   const [pending, setPending] = useState([]);
   const [events, setEvents] = useState([]);
+  const [deleteReason, setDeleteReason] = useState("");
   const scene = useRef(null), canvas = useRef(null), labels = useRef(null);
   const frame = useRef({castles:[], cases:[]});
   const detailRequest = useRef(0), listRequest = useRef(0), queueRequest = useRef(0);
@@ -270,11 +273,11 @@ function App() {
 
   function closeCase() {
     detailRequest.current++; selectedId.current = null;
-    setSelected(null); setEdited(null); setReason(""); setError(""); scene.current?.focus(null);
+    setSelected(null); setEdited(null); setReason(""); setDeleteReason(""); setError(""); scene.current?.focus(null);
   }
   async function openCase(id) {
     selectedId.current = id;
-    setView(null); setSelected(null); setTab("Overview"); setEvidenceId(null); setEdited(null); setReason(""); setError("");
+    setView(null); setSelected(null); setTab("Overview"); setEvidenceId(null); setEdited(null); setReason(""); setDeleteReason(""); setError("");
     const data = await loadCase(id); if(data && selectedId.current===id) scene.current.focus(id);
   }
   async function perform(action, payload={}) {
@@ -383,6 +386,23 @@ function App() {
       await refresh();
     } catch (e) { sound.play("buzz"); setError(e.message); }
     finally { setBusy(false); }
+  }
+  async function deleteCase() {
+    if (!confirm("Delete this case permanently for everyone? This can't be undone.")) return;
+    const id = selected.id;
+    setBusy(true); setError("");
+    try {
+      await api("/cases/" + id + "/delete", {version: selected.version, reason: deleteReason});
+      setQueueData(q => ({...q, cases: q.cases.filter(c => c.id !== id), total: Math.max(0, q.total - 1)}));
+      setRemoved(list => list.filter(c => c.id !== id));
+      closeCase();
+      await refresh();
+    } catch (e) { sound.play("buzz"); setError(e.message); }
+    finally { setBusy(false); }
+  }
+  function deleteMember(m) {
+    if (!confirm("Delete " + m.name + "'s account permanently? They can't sign in again, and their unfinished cases go back to the queue. This can't be undone.")) return;
+    adminAction("/team/" + m.id + "/delete", {});
   }
   async function clearDemoCases() {
     setBusy(true); setError("");
@@ -607,7 +627,12 @@ function App() {
             <button className="primary" disabled={busy||!reason.trim()} onClick={()=>perform("review",{reason,decision:"approve"})}>Approve draft</button>
             <button disabled={busy||!reason.trim()} onClick={()=>perform("review",{reason,decision:"revise"})}>Request changes</button></>}</div>
           </section>}
-          {session.role==="admin"&&selected.synthetic&&<div className="actions"><button className="danger" disabled={busy} onClick={()=>deleteDemoCase(selected.id)}>Delete demo case</button></div>}
+          {session.role==="admin"&&(selected.synthetic?<div className="actions"><button className="danger" disabled={busy} onClick={()=>deleteDemoCase(selected.id)}>Delete demo case</button></div>:
+          <section className="card danger-zone"><h2>Delete case</h2>
+            <p className="meta-line">Removes this case, its evidence links and its timeline for everyone. The same Wazuh alerts won't reopen it. This can't be undone.</p>
+            <label>Reason for deleting<textarea value={deleteReason} maxLength={1200} onChange={e=>setDeleteReason(e.target.value)}/></label>
+            <div className="actions"><button className="danger" disabled={busy||!deleteReason.trim()} onClick={deleteCase}>Delete case permanently</button></div>
+          </section>)}
         </>}
         {tab==="Evidence"&&<><p className="muted">Coverage: {coverageLabel(selected.context_state)}. Source records remain in Wazuh.</p>{selected.evidence.map(e=><article id={"evidence-"+e.id} key={e.id} className={"card "+(evidenceId===e.id?"highlight":"")}><h3>{e.kind} · <span className="mono">{shortId(e.id)}</span></h3><p className="meta-line"><span className="mono">{clock(e.at)}</span> · Rule <span className="mono">{e.rule}</span> · <span className="mono">L{e.level}</span></p><small className="mono evidence-path">{e.index} / {e.document}</small></article>)}</>}
         {tab==="Timeline"&&<>{selected.activity.map((a,i)=><article className="card" key={i}><h3>{a.action}</h3><p className="meta-line">{a.actor} · <span className="mono">{clock(a.at)}</span></p>{a.detail.reason&&<p>{a.detail.reason}</p>}{a.detail.revision&&<p>{a.detail.revision.summary}</p>}</article>)}
@@ -683,12 +708,14 @@ function App() {
                 <span className={"badge status "+(m.active?"status-active":"status-revoked")}>{m.active?"Active":"Revoked"}</span>
               </span>
             </div>
-            <div className="member-action">{m.id===session.id?<span className="muted">You</span>:m.active?<button onClick={()=>adminAction("/team/"+m.id+"/revoke",{})}>Revoke</button>:<button onClick={()=>adminAction("/invites",{role:m.role,member_id:m.id,hours:inviteHours})}>Invite to recover</button>}</div>
+            <div className="member-action">{m.id===session.id?<span className="muted">You</span>:<>
+              {m.active?<button onClick={()=>adminAction("/team/"+m.id+"/revoke",{})}>Revoke</button>:<button onClick={()=>adminAction("/invites",{role:m.role,member_id:m.id,hours:inviteHours})}>Invite to recover</button>}
+              <button className="danger" onClick={()=>deleteMember(m)} aria-label={"Delete "+m.name}>Delete</button></>}</div>
           </div>)}
         </div>
       </section>
       <section className="setup-section">
-        <h2>Sign-in activity</h2>
+        <h2>Admin activity</h2>
         {events.length===0?<p className="muted">No activity recorded yet.</p>:<ul className="activity-log">
           {events.slice(0,25).map((e,i)=><li key={i}><span className="mono meta-line">{clock(e.at)}</span> <strong>{e.actor}</strong> {e.action}<span className="meta-line">{eventDetail(e.detail)}</span></li>)}
         </ul>}

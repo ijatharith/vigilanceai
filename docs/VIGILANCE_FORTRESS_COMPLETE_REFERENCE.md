@@ -353,6 +353,8 @@ OpenAPI/Swagger docs are intentionally disabled in production (`docs_url=None, r
 | `GET` | `/api/siege/audit` | `admin` | — | `200` last 100 sign-in and team events `{at, actor, action, detail}` | `401`, `403` |
 | `GET` | `/api/siege/team` | `admin` | — | `200` list of `{id, name, role, username, needs_credentials, active}` | `401`, `403` |
 | `POST` | `/api/siege/team/{member_id}/revoke` | `admin` | Path `member_id`; admins can revoke other admins, never themselves or the last active admin | `200` sets `active=false` & deletes all tokens | `401`, `403`, `404`, `409` self or last admin |
+| `POST` | `/api/siege/team/{member_id}/delete` | `admin` | Path `member_id`; never yourself or the last active admin | `200` deletes the account and its tokens. Its unfinished cases return to `New` unassigned; approved/resolved cases lose the owner link but keep their activity | `401`, `403`, `404`, `409` |
+| `POST` | `/api/siege/cases/{case_id}/delete` | `admin` | `version`, `reason` (required) | `200` `{ok, deleted}`; removes the case, evidence links and activity. Detection IDs are kept, so the same alerts don't reopen it. Logged in `siege_auth_events` with the reason | `401`, `403`, `404`, `409` stale version or draft running, `422` no reason |
 | `GET` | `/api/siege/agents` | `admin` | — | `200` non-`000` Wazuh agents `{id, name, status}` | `401`, `403`, `503` Manager unreachable |
 | `POST` | `/api/siege/endpoints` | `admin` | `id` (`^[0-9]{3,12}$`), `active` (`bool`) | `200` updates endpoint & increments `mon.epoch` | `401`, `403`, `404` missing in Wazuh, `409` >4 active |
 | `GET` | `/api/siege/cases` | Any signed-in | `history` (`bool`), `offset` (`int`, page size `100`) | `200` `{cases, next_offset, endpoints}` | `401` |

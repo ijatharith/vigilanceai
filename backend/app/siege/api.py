@@ -399,6 +399,37 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
             record(db, admin.name, "Member revoked", member=member.name, role=member.role)
         return {"ok": True}
 
+    @app.post(PREFIX + "/team/{member_id}/delete")
+    def delete_member(member_id: str, request: Request):
+        """Permanently remove an account. Unfinished cases go back to the queue; finished ones keep their activity trail."""
+        with sessions.begin() as db:
+            db.get(Monitor, 1, with_for_update=True)
+            admin = current(db, request, ("admin",))
+            member = db.get(Member, member_id, with_for_update=True)
+            if not member:
+                raise HTTPException(404, "Member is unavailable.")
+            if member.id == admin.id:
+                raise HTTPException(409, "You can't delete your own account. Ask another admin.")
+            if member.role == "admin" and member.active and not db.scalar(select(func.count()).select_from(Member).where(
+                    Member.role == "admin", Member.active, Member.id != member.id)):
+                raise HTTPException(409, "Fortress needs at least one active admin.")
+            returned = unassigned = 0
+            for case in db.scalars(select(Case).where(Case.owner == member.id).with_for_update()):
+                case.owner = None
+                case.version += 1
+                if case.status in ("Approved", "Resolved"):
+                    unassigned += 1
+                    continue
+                case.status, case.job, case.job_expires = "New", None, None
+                db.add(Activity(case_id=case.id, actor="System", action="Returned to queue",
+                                detail={"reason": f"Owner account {member.name} was deleted by {admin.name}"}))
+                returned += 1
+            db.execute(delete(Token).where(Token.member_id == member.id))
+            record(db, admin.name, "Member deleted", member=member.name, role=member.role, username=member.username,
+                   cases_returned=returned, cases_unassigned=unassigned)
+            db.delete(member)
+        return {"ok": True}
+
     @app.get(PREFIX + "/agents")
     async def agents(request: Request):
         with sessions() as db:
@@ -580,6 +611,28 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
         if not await collect.refresh(sessions, case_id, data.version):
             raise HTTPException(409, "This case changed. Reload it and try again.")
         return detail(case_id, request)
+
+    @app.post(PREFIX + "/cases/{case_id}/delete")
+    def delete_case(case_id: str, data: Change, request: Request):
+        """Permanently remove a case. Detection IDs stay, so the watcher won't reopen it from the same alerts."""
+        with sessions.begin() as db:
+            admin = current(db, request, ("admin",))
+            db.get(Monitor, 1, with_for_update=True)
+            case = locked(db, case_id, data.version)
+            if not data.reason.strip():
+                raise HTTPException(422, "Enter a reason for deleting this case.")
+            if case.job and case.job_expires > now():
+                raise HTTPException(409, "A draft is being generated. Try again when it finishes.")
+            endpoint = db.get(Endpoint, case.endpoint)
+            record(db, admin.name, "Case deleted", endpoint=endpoint.name if endpoint else case.endpoint, ip=case.ip,
+                   account=case.account, status=case.status, synthetic=case.synthetic, reason=data.reason.strip())
+            db.execute(delete(Activity).where(Activity.case_id == case.id))
+            db.execute(delete(Evidence).where(Evidence.case_id == case.id))
+            db.delete(case)
+            db.flush()
+            if endpoint and endpoint.synthetic and db.scalar(select(Case.id).where(Case.endpoint == endpoint.id).limit(1)) is None:
+                endpoint.active = False
+            return {"ok": True, "deleted": case_id}
 
     @app.post(PREFIX + "/cases/{case_id}/{action}")
     def change(case_id: str, action: Literal["claim", "save", "submit", "review", "resolve", "comment"], data: Change, request: Request):

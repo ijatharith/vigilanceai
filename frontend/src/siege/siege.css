@@ -325,3 +325,5 @@ input[readonly]{background:#0d1a2e;color:#d6e9ff}
 @keyframes toast-life{0%{opacity:0;transform:translateY(6px)}8%{opacity:1;transform:none}85%{opacity:1}100%{opacity:0}}
 @media(prefers-reduced-motion:reduce){.toast{animation:none}}
 @media(max-width:899px){.toasts,.toasts.beside-panel{right:14px;bottom:14px}.toasts.beside-panel{bottom:calc(64dvh + 14px)}}
+.member-action{display:flex;gap:.4rem;flex-wrap:wrap;justify-content:flex-end}
+.danger-zone{border-color:rgba(255,120,120,.35)}
