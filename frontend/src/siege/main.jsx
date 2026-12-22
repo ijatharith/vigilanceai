@@ -19,6 +19,12 @@ async function api(path, data) {
 
 const clock = (value) => value ? new Date(value).toLocaleString([], {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"}) : "";
 const shortId = (value) => value.slice(0, 8);
+const INVITE_HOURS = [[1, "1 hour"], [4, "4 hours"], [24, "24 hours"], [72, "3 days"], [168, "7 days"]];
+const inviteCode = (value) => (value.includes("#") ? value.slice(value.lastIndexOf("#") + 1) : value).trim();
+const eventDetail = (d = {}) => {
+  const parts = [d.member, d.role, d.username && "@" + d.username, d.recovery_for && "recovery for " + d.recovery_for, d.hours && d.hours + "h"].filter(Boolean);
+  return parts.length ? " · " + parts.join(" · ") : "";
+};
 const slug = (value) => String(value || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const statusBadgeClass = (value) => "badge status status-" + slug(value);
 
@@ -147,13 +153,18 @@ function App() {
   const reminderSeen = useRef(new Map()), reminderBaseline = useRef(true), toastId = useRef(0), announceRef = useRef(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [invite, setInvite] = useState("");
+  const [invite, setInvite] = useState(null);
   const [copied, setCopied] = useState(false);
   const [agents, setAgents] = useState([]);
   const [edited, setEdited] = useState(null);
   const [reason, setReason] = useState("");
   const [evidenceId, setEvidenceId] = useState(null);
   const [joinToken, setJoinToken] = useState(() => location.hash.slice(1));
+  const [authMode, setAuthMode] = useState(() => location.hash.length > 1 ? "join" : "signin");
+  const [inviteInfo, setInviteInfo] = useState(null);
+  const [inviteHours, setInviteHours] = useState(24);
+  const [pending, setPending] = useState([]);
+  const [events, setEvents] = useState([]);
   const scene = useRef(null), canvas = useRef(null), labels = useRef(null);
   const frame = useRef({castles:[], cases:[]});
   const detailRequest = useRef(0), listRequest = useRef(0), queueRequest = useRef(0);
@@ -176,6 +187,7 @@ function App() {
       if (copyTimer.current) clearTimeout(copyTimer.current);
     };
   }, []);
+  useEffect(() => { if (joinToken) checkInvite(joinToken); }, []);
   useEffect(() => { scene.current.update(snapshot.endpoints, [...snapshot.cases, ...removed]); }, [snapshot, removed]);
   useEffect(() => { scene.current.theme(theme); }, [theme]);
   useEffect(() => { scene.current.pause(paused); }, [paused]);
@@ -318,12 +330,17 @@ function App() {
     setQueueFilters(DEFAULT_FILTERS);
     loadQueue(mode, DEFAULT_FILTERS, 0);
   }
-  async function team() {
-    setView("team"); setInvite(""); setCopied(false); setError("");
-    if (copyTimer.current) clearTimeout(copyTimer.current);
-    const [a, m] = await Promise.allSettled([api("/agents"),api("/team")]);
-    setAgents(a.status==="fulfilled"?a.value:[]);
+  async function loadTeam() {
+    const [m, p, ev] = await Promise.allSettled([api("/team"), api("/invites"), api("/audit")]);
     setMembers(m.status==="fulfilled"?m.value:[]);
+    setPending(p.status==="fulfilled"?p.value:[]);
+    setEvents(ev.status==="fulfilled"?ev.value:[]);
+  }
+  async function team() {
+    setView("team"); setInvite(null); setCopied(false); setError("");
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    const [a] = await Promise.allSettled([api("/agents"), loadTeam()]);
+    setAgents(a.status==="fulfilled"?a.value:[]);
     if (a.status==="rejected") setError(a.reason.message);
   }
   const [members,setMembers] = useState([]);
@@ -332,11 +349,11 @@ function App() {
     try {
       const res=await api(path,data);
       if(res.token) {
-        setInvite(res.token);
+        setInvite(res);
         setCopied(false);
         if (copyTimer.current) clearTimeout(copyTimer.current);
       }
-      if(path.startsWith("/team/")) setMembers(await api("/team"));
+      if(path.startsWith("/team/")||path.startsWith("/invites")) await loadTeam();
       await refresh();
     }
     catch(e){setError(e.message);}
@@ -379,14 +396,42 @@ function App() {
     } catch (e) { sound.play("buzz"); setError(e.message); }
     finally { setBusy(false); }
   }
-  async function login(event) {
+  async function checkInvite(token) {
+    setError(""); setInviteInfo(null);
+    try {setInviteInfo(await api("/invite/check",{token:inviteCode(token)}));}
+    catch(e){setError(e.message);}
+  }
+  function readPassword(info) {
+    const password=String(info.get("password"));
+    if (password!==String(info.get("confirm"))) {setError("The passwords do not match."); return null;}
+    return password;
+  }
+  async function join(event) {
     event.preventDefault();setError("");
-    try {const info=new FormData(event.currentTarget); setSession(await api("/join",{token:joinToken.trim(),name:String(info.get("name"))}));setJoinToken("");}
+    const info=new FormData(event.currentTarget), password=readPassword(info);
+    if (password===null) return;
+    const body={token:inviteCode(joinToken),password};
+    for (const field of ["name","username"]) if (info.has(field)) body[field]=String(info.get(field));
+    try {setSession(await api("/join",body));setJoinToken("");setInviteInfo(null);}
+    catch(e){setError(e.message);}
+  }
+  async function signIn(event) {
+    event.preventDefault();setError("");
+    const info=new FormData(event.currentTarget);
+    try {setSession(await api("/login",{username:String(info.get("username")),password:String(info.get("password"))}));}
+    catch(e){setError(e.message);}
+  }
+  async function saveCredentials(event) {
+    event.preventDefault();setError("");
+    const info=new FormData(event.currentTarget), password=readPassword(info);
+    if (password===null) return;
+    try {setSession(await api("/account/credentials",{username:String(info.get("username")),password}));}
     catch(e){setError(e.message);}
   }
   async function logout() {
     try {
-      await api("/logout",{}); listRequest.current++; queueRequest.current++; closeCase(); setSession(null); setView(null); setInvite(""); setCopied(false); setAgents([]); setMembers([]);
+      await api("/logout",{}); listRequest.current++; queueRequest.current++; closeCase(); setSession(null); setView(null); setInvite(null); setCopied(false); setAgents([]); setMembers([]);
+      setPending([]); setEvents([]); setAuthMode("signin");
       setQueueData({cases:[],total:0,offset:0,next_offset:null,endpoints:[]}); setQueueFilters(DEFAULT_FILTERS); setQueueError("");
       setRemoved([]); setSnapshot({endpoints:[],cases:[]});
       if (copyTimer.current) clearTimeout(copyTimer.current);
@@ -416,7 +461,15 @@ function App() {
       {item.citations&&cite(item.citations)}
     </div>);
   }
-  const inviteUrl = invite ? location.origin + location.pathname + "#" + invite : "";
+  const inviteUrl = invite ? location.origin + location.pathname + "#" + invite.token : "";
+  const switchAuth = (next) => {setAuthMode(next); setInviteInfo(null); setError("");};
+  const passwordFields = <>
+    <label>Password<input name="password" type="password" minLength={12} maxLength={128} required autoComplete="new-password"/></label>
+    <label>Confirm password<input name="confirm" type="password" minLength={12} maxLength={128} required autoComplete="new-password"/></label>
+    <p className="hint">At least 12 characters. A short phrase works well.</p>
+  </>;
+  const usernameField = <label>Username<input name="username" minLength={3} maxLength={32} required pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,31}"
+    title="3-32 letters, numbers, dots, dashes or underscores" autoComplete="username" autoCapitalize="none" spellCheck={false}/></label>;
   return <>
     <canvas ref={canvas} aria-label="Fortress map. Use Cases for a keyboard-accessible list." onClick={e=>{
       if(!session)return;
@@ -442,11 +495,43 @@ function App() {
         <button onClick={logout} title={session.name+" · "+session.role}>Sign out</button>
       </nav></>}
     </header>
-    {session===null&&<section className="center glass" aria-labelledby="join-title">
-      <h1 id="join-title">Join Vigilance</h1><p className="muted">Enter your invitation to access the fortress and review queue.</p>
-      <form onSubmit={login}><label>Name<input name="name" maxLength={80} required autoComplete="name"/></label>
-      <label>Invitation<input type="password" required value={joinToken} onChange={e=>setJoinToken(e.target.value)} autoComplete="off"/></label>
-      <button className="primary">Join workspace</button></form>
+    {session===null&&<section className="center glass auth" aria-labelledby="auth-title">
+      {authMode==="signin"?<>
+        <h1 id="auth-title">Sign in to Vigilance</h1><p className="muted">Use the username and password you chose when you joined.</p>
+        <form onSubmit={signIn}>
+          <label>Username<input name="username" maxLength={64} required autoComplete="username" autoCapitalize="none" spellCheck={false}/></label>
+          <label>Password<input name="password" type="password" maxLength={128} required autoComplete="current-password"/></label>
+          <button className="primary">Sign in</button></form>
+        <button type="button" className="link" onClick={()=>switchAuth("join")}>I have an invitation</button>
+      </>:<>
+        <h1 id="auth-title">Join Vigilance</h1>
+        {!inviteInfo?<>
+          <p className="muted">Paste the invitation link your admin sent you.</p>
+          <form onSubmit={e=>{e.preventDefault();checkInvite(joinToken);}}>
+            <label>Invitation<input type="password" required value={joinToken} onChange={e=>setJoinToken(e.target.value)} autoComplete="off"/></label>
+            <button className="primary">Check invitation</button></form>
+        </>:<>
+          <dl className="invite-details" aria-label="Invitation details">
+            <div><dt>Role</dt><dd className="badge-group"><span className={"badge role role-"+slug(inviteInfo.role)}>{inviteInfo.role}</span></dd></div>
+            <div><dt>Invited by</dt><dd>{inviteInfo.invited_by||"First-time setup"}</dd></div>
+            {inviteInfo.expires&&<div><dt>Expires</dt><dd>{clock(inviteInfo.expires)}</dd></div>}
+          </dl>
+          <p className="muted">{inviteInfo.recovery?<>Welcome back, {inviteInfo.name}. Choose a new password{inviteInfo.username&&<> for <b className="mono">{inviteInfo.username}</b></>}.</>:"Choose the username and password you will sign in with from now on."}</p>
+          <form onSubmit={join}>
+            {!inviteInfo.recovery&&<label>Name<input name="name" maxLength={80} required autoComplete="name"/></label>}
+            {!inviteInfo.username&&usernameField}
+            {passwordFields}
+            <button className="primary">Join workspace</button></form>
+          <button type="button" className="link" onClick={()=>{setInviteInfo(null);setError("");}}>Use a different invitation</button>
+        </>}
+        <button type="button" className="link" onClick={()=>switchAuth("signin")}>I already have an account</button>
+      </>}
+      {error&&<p className="error" role="alert">{error}</p>}
+    </section>}
+    {session?.needs_credentials&&<section className="center glass auth" aria-labelledby="credentials-title">
+      <h1 id="credentials-title">Set your sign-in details</h1>
+      <p className="muted">Fortress now signs in with a username and password. Choose them now so you can get back in after this session ends.</p>
+      <form onSubmit={saveCredentials}>{usernameField}{passwordFields}<button className="primary">Save sign-in details</button></form>
       {error&&<p className="error" role="alert">{error}</p>}
     </section>}
     {session&&snapshot.endpoints.length===0&&!selected&&<section className="empty glass"><strong>No fortresses selected</strong><p className="muted">Choose a monitored endpoint in Team &amp; setup.</p></section>}
@@ -560,7 +645,9 @@ function App() {
       </div></>:<>
       <section className="setup-section">
         <h2>Invitations</h2>
-        <div className="actions"><button onClick={()=>adminAction("/invites",{role:"admin"})}>Invite admin</button><button onClick={()=>adminAction("/invites",{role:"analyst"})}>Invite analyst</button><button onClick={()=>adminAction("/invites",{role:"reviewer"})}>Invite reviewer</button></div>
+        <div className="field-group"><label htmlFor="invite-hours">Link valid for</label>
+          <select id="invite-hours" value={inviteHours} onChange={e=>setInviteHours(Number(e.target.value))}>{INVITE_HOURS.map(([h,label])=><option key={h} value={h}>{label}</option>)}</select></div>
+        <div className="actions">{["admin","analyst","reviewer"].map(role=><button key={role} onClick={()=>adminAction("/invites",{role,hours:inviteHours})}>Invite {role}</button>)}</div>
         {invite&&<div className="field-group">
           <label htmlFor="invite-link-input">One-time invitation link</label>
           <div className="copy-row">
@@ -570,6 +657,17 @@ function App() {
               <span>{copied?"Copied":"Copy link"}</span>
             </button>
           </div>
+          <p className="hint">Single use. Expires {clock(invite.expires)}.</p>
+        </div>}
+        <h3>Pending invitations</h3>
+        {pending.length===0?<p className="muted">No pending invitations.</p>:<div className="member-list">
+          {pending.map(i=><div className="member-row" key={i.id}>
+            <div className="member-info">
+              <strong>{i.recovery_for?"Recovery for "+i.recovery_for:"New "+i.role}</strong>
+              <span className="meta-line">{i.created_by?"From "+i.created_by+" · ":""}expires {clock(i.expires)}</span>
+            </div>
+            <div className="member-action"><button onClick={()=>adminAction("/invites/"+i.id+"/revoke",{})}>Revoke</button></div>
+          </div>)}
         </div>}
       </section>
       <section className="setup-section">
@@ -579,14 +677,21 @@ function App() {
           {members.map(m=><div className="member-row" key={m.id}>
             <div className="member-info">
               <strong>{m.name}</strong>
+              <span className="meta-line mono">{m.username?"@"+m.username:"No password set yet"}</span>
               <span className="badge-group">
                 <span className={"badge role role-"+slug(m.role)}>{m.role}</span>
                 <span className={"badge status "+(m.active?"status-active":"status-revoked")}>{m.active?"Active":"Revoked"}</span>
               </span>
             </div>
-            {m.role==="admin"?null:<div className="member-action">{m.active?<button onClick={()=>adminAction("/team/"+m.id+"/revoke",{})}>Revoke</button>:<button onClick={()=>adminAction("/invites",{role:m.role,member_id:m.id})}>Invite to recover</button>}</div>}
+            <div className="member-action">{m.id===session.id?<span className="muted">You</span>:m.active?<button onClick={()=>adminAction("/team/"+m.id+"/revoke",{})}>Revoke</button>:<button onClick={()=>adminAction("/invites",{role:m.role,member_id:m.id,hours:inviteHours})}>Invite to recover</button>}</div>
           </div>)}
         </div>
+      </section>
+      <section className="setup-section">
+        <h2>Sign-in activity</h2>
+        {events.length===0?<p className="muted">No activity recorded yet.</p>:<ul className="activity-log">
+          {events.slice(0,25).map((e,i)=><li key={i}><span className="mono meta-line">{clock(e.at)}</span> <strong>{e.actor}</strong> {e.action}<span className="meta-line">{eventDetail(e.detail)}</span></li>)}
+        </ul>}
       </section>
       <section className="setup-section">
         <h2>Monitored endpoints</h2>

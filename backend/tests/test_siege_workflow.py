@@ -10,10 +10,10 @@ def test_two_person_case_workflow():
                              bootstrap_token="fixture-bootstrap-token-only", secure_cookies=False)
     with TestClient(application) as admin, TestClient(application) as reviewer:
         assert admin.get("/api/siege/cases").status_code == 401
-        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Analyst"}).status_code == 200
+        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Analyst", "username": "analyst", "password": "correct horse battery"}).status_code == 200
         invite = admin.post("/api/siege/invites", json={"role": "reviewer"}).json()["token"]
-        assert reviewer.post("/api/siege/join", json={"token": invite, "name": "Reviewer"}).status_code == 200
-        assert reviewer.post("/api/siege/join", json={"token": invite, "name": "Again"}).status_code == 403
+        assert reviewer.post("/api/siege/join", json={"token": invite, "name": "Reviewer", "username": "reviewer", "password": "correct horse battery"}).status_code == 200
+        assert reviewer.post("/api/siege/join", json={"token": invite, "name": "Again", "username": "again", "password": "correct horse battery"}).status_code == 403
         case = admin.post("/api/siege/demo", json={"scenario": "possible_access"}).json()
         assert case["priority"] == "Critical"
         assert case["wazuh_severity"] == "High"
@@ -66,7 +66,7 @@ def test_two_person_case_workflow():
         assert admin.post(f"/api/siege/team/{reviewer_id}/revoke").status_code == 200
         assert reviewer.get("/api/siege/me").status_code == 401
         recovery = admin.post("/api/siege/invites", json={"role": "reviewer", "member_id": reviewer_id}).json()["token"]
-        assert reviewer.post("/api/siege/join", json={"token": recovery, "name": "Reviewer"}).json()["id"] == reviewer_id
+        assert reviewer.post("/api/siege/join", json={"token": recovery, "name": "Reviewer", "username": "reviewer", "password": "correct horse battery"}).json()["id"] == reviewer_id
 
 
 def test_ingest_deduplicates_and_keeps_context_separate():
@@ -103,9 +103,9 @@ def test_demo_cases_can_be_deleted_and_cleared_without_touching_live_cases():
     url = "sqlite+pysqlite:///file:siege_demo_delete?mode=memory&cache=shared&uri=true"
     application = create_app(url, bootstrap_token="fixture-bootstrap-token-only", secure_cookies=False)
     with TestClient(application) as admin, TestClient(application) as reviewer:
-        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Admin"}).status_code == 200
+        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Admin", "username": "admin", "password": "correct horse battery"}).status_code == 200
         invite = admin.post("/api/siege/invites", json={"role": "reviewer"}).json()["token"]
-        assert reviewer.post("/api/siege/join", json={"token": invite, "name": "Reviewer"}).status_code == 200
+        assert reviewer.post("/api/siege/join", json={"token": invite, "name": "Reviewer", "username": "reviewer", "password": "correct horse battery"}).status_code == 200
 
         _, sessions = connect(url)
         with sessions.begin() as db:
@@ -148,13 +148,13 @@ def test_admin_can_invite_second_admin_and_cross_review():
     application = create_app("sqlite+pysqlite:///:memory:",
                              bootstrap_token="fixture-bootstrap-token-only", secure_cookies=False)
     with TestClient(application) as admin1, TestClient(application) as admin2, TestClient(application) as analyst:
-        assert admin1.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Admin One"}).status_code == 200
+        assert admin1.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Admin One", "username": "adminone", "password": "correct horse battery"}).status_code == 200
         analyst_tok = admin1.post("/api/siege/invites", json={"role": "analyst"}).json()["token"]
-        assert analyst.post("/api/siege/join", json={"token": analyst_tok, "name": "Analyst"}).status_code == 200
+        assert analyst.post("/api/siege/join", json={"token": analyst_tok, "name": "Analyst", "username": "analyst", "password": "correct horse battery"}).status_code == 200
         assert analyst.post("/api/siege/invites", json={"role": "admin"}).status_code == 403
 
         admin_tok = admin1.post("/api/siege/invites", json={"role": "admin"}).json()["token"]
-        assert admin2.post("/api/siege/join", json={"token": admin_tok, "name": "Admin Two"}).json()["role"] == "admin"
+        assert admin2.post("/api/siege/join", json={"token": admin_tok, "name": "Admin Two", "username": "admintwo", "password": "correct horse battery"}).json()["role"] == "admin"
 
         case = admin2.post("/api/siege/demo", json={"scenario": "failed_only"}).json()
         path = f"/api/siege/cases/{case['id']}"
@@ -356,9 +356,9 @@ def test_stale_draft_blocked_and_disposition_validation_and_legacy():
     url = "sqlite+pysqlite:///file:siege_soc_rules?mode=memory&cache=shared&uri=true"
     application = create_app(url, bootstrap_token="fixture-bootstrap-token-only", secure_cookies=False)
     with TestClient(application) as admin, TestClient(application) as reviewer:
-        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Analyst"}).status_code == 200
+        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Analyst", "username": "analyst", "password": "correct horse battery"}).status_code == 200
         tok = admin.post("/api/siege/invites", json={"role": "reviewer"}).json()["token"]
-        assert reviewer.post("/api/siege/join", json={"token": tok, "name": "Reviewer"}).status_code == 200
+        assert reviewer.post("/api/siege/join", json={"token": tok, "name": "Reviewer", "username": "reviewer", "password": "correct horse battery"}).status_code == 200
 
         # Legacy resolved case without disposition
         _, sessions = connect(url)
@@ -446,7 +446,7 @@ def test_case_queue_filters_sorts_and_paginates_on_backend():
     application = create_app("sqlite+pysqlite:///:memory:",
                              bootstrap_token="fixture-bootstrap-token-only", secure_cookies=False)
     with TestClient(application) as admin:
-        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Admin"}).status_code == 200
+        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Admin", "username": "admin", "password": "correct horse battery"}).status_code == 200
         c_high = admin.post("/api/siege/demo", json={"scenario": "failed_only"}).json()
         c_crit = admin.post("/api/siege/demo", json={"scenario": "possible_access"}).json()
         c_high2 = admin.post("/api/siege/demo", json={"scenario": "failed_only"}).json()
