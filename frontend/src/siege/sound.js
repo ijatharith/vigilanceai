@@ -1,26 +1,14 @@
 // 8-bit sound effects for Fortress case events.
 // Pure rules decide which sound an event gets; a small Web Audio engine plays it.
 // Nothing here may ever throw into the UI: every browser call is guarded.
+import {caseEvents} from "./alerts.js";
 
 const STORAGE_KEY = "fortress-sound";
 const MASTER_GAIN = 0.15;
-const REVIEW_ROLES = ["admin", "reviewer"];
 
-/** Sounds for changes between two polls of the case list. First load (prev === null) is silent. */
+/** Sounds for changes between two polls of the case list (each sound once). First load (prev === null) is silent. */
 export function soundEvents(prev, next, me) {
-  if (!prev) return [];
-  const before = new Map(prev.map(item => [item.id, item]));
-  const names = new Set();
-  for (const item of next) {
-    const old = before.get(item.id);
-    if (!old) {
-      if (item.status !== "Resolved") names.add(item.priority === "Critical" ? "dragon" : "horn");
-    } else if (old.status !== "Awaiting Review" && item.status === "Awaiting Review"
-      && me && item.owner_id !== me.id && REVIEW_ROLES.includes(me.role)) {
-      names.add("bell");
-    }
-  }
-  return [...names];
+  return [...new Set(caseEvents(prev, next, me).map(event => event.sound))];
 }
 
 const ACTION_SOUNDS = {
