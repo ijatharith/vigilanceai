@@ -1203,6 +1203,12 @@ export function createScene(canvas, onPositions) {
     const wctx = worldCanvas.getContext('2d');
     wctx.imageSmoothingEnabled = false;
 
+    const sharpCanvas = document.createElement('canvas');
+    sharpCanvas.width = WORLD_W * 3;
+    sharpCanvas.height = WORLD_H * 3;
+    const sctx = sharpCanvas.getContext('2d');
+    sctx.imageSmoothingEnabled = false;
+
     
     const ctx = canvas.getContext('2d');
     ctx.imageSmoothingEnabled = false;
@@ -2254,19 +2260,21 @@ export function createScene(canvas, onPositions) {
         if (vs && vs.arriving && castle) drawBakedEntity(c, vs, castle);
       });
 
-      /* === STEP 2: SMOOTH ZOOM TRANSITION, CRISP PIXEL ART WHEN SETTLED === */
+      /* === STEP 2: SHARP-BILINEAR (3X PRESCALE) ON ZOOM, PURE PIXEL ART WHEN SETTLED === */
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.imageSmoothingEnabled = camMoving;
-      if (camMoving) ctx.imageSmoothingQuality = 'medium';
 
       const effScale = baseCoverScale * cam.zoom;
-      const drawW = camMoving ? WORLD_W * effScale : Math.ceil(WORLD_W * effScale);
-      const drawH = camMoving ? WORLD_H * effScale : Math.ceil(WORLD_H * effScale);
-      const drawX = camMoving ? viewW * 0.5 - cam.x * effScale : Math.round(viewW * 0.5 - cam.x * effScale);
-      const drawY = camMoving ? viewH * 0.5 - cam.y * effScale : Math.round(viewH * 0.5 - cam.y * effScale);
-
-      ctx.drawImage(worldCanvas, drawX, drawY, drawW, drawH);
+      if (camMoving) {
+        sctx.imageSmoothingEnabled = false;
+        sctx.drawImage(worldCanvas, 0, 0, sharpCanvas.width, sharpCanvas.height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(sharpCanvas, viewW * 0.5 - cam.x * effScale, viewH * 0.5 - cam.y * effScale, WORLD_W * effScale, WORLD_H * effScale);
+      } else {
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(worldCanvas, Math.round(viewW * 0.5 - cam.x * effScale), Math.round(viewH * 0.5 - cam.y * effScale), Math.ceil(WORLD_W * effScale), Math.ceil(WORLD_H * effScale));
+      }
       ctx.restore();
 
       publishPositions();
