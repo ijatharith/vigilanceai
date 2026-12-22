@@ -533,8 +533,9 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
                 if case.job != job:
                     return
                 version = case.version
-                draft = playbook.draft_for(case, evidence_for(db, case_id))
-            draft = await playbook.enhance(case, draft)
+                records = evidence_for(db, case_id)
+                draft = playbook.draft_for(case, records)
+            draft = await playbook.enhance(case, draft, records)
             with sessions.begin() as db:
                 case = db.get(Case, case_id, with_for_update=True)
                 if case.job == job and case.version == version:

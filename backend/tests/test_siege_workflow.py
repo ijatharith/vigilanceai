@@ -672,3 +672,85 @@ def test_normalize_accepts_sshd_rule_40112_as_success_context():
     assert normalize(pam_40112) is None
     with sessions.begin() as db:
         assert ingest(db, sshd_40112) is None
+
+
+def test_ai_packet_includes_sanitized_timeline_and_strips_identifiers(monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from app.siege import playbook
+
+    case = SimpleNamespace(
+        id="case-uuid-secret-999",
+        endpoint="006",
+        ip="100.113.46.112",
+        account="secret-admin",
+        level=10,
+        linked_success=True,
+        synthetic=False,
+        coverage="indexed_window",
+        evidence_version=2,
+    )
+    records = [
+        SimpleNamespace(id="ev-uuid-111", at="2026-12-22T10:19:59+00:00", kind="failure", rule="5760", level=5,
+                        index="wazuh-alerts-4.x-2026.12.22", document="doc-secret-1"),
+        SimpleNamespace(id="ev-uuid-222", at="2026-12-22T10:20:43+00:00", kind="detection", rule="5763", level=10,
+                        index="wazuh-alerts-4.x-2026.12.22", document="doc-secret-2"),
+        SimpleNamespace(id="ev-uuid-333", at="2026-12-22T10:24:27+00:00", kind="success", rule="40112", level=12,
+                        index="wazuh-alerts-4.x-2026.12.22", document="doc-secret-3"),
+    ]
+    draft = playbook.draft_for(case, records)
+    packet = playbook.build_ai_packet(case, draft, records)
+    raw = json.dumps(packet)
+
+    # Zero identifiers, indices, document IDs, or UUIDs may leave the backend
+    for secret in ("100.113.46.112", "secret-admin", "006", "case-uuid-secret-999",
+                   "wazuh-alerts-4.x-2026.12.22", "doc-secret-1", "doc-secret-2", "doc-secret-3",
+                   "ev-uuid-111", "ev-uuid-222", "ev-uuid-333"):
+        assert secret not in raw
+
+    assert packet["assessment"] == "Possible successful access"
+    assert packet["coverage"] == "indexed_window"
+    assert packet["post_login_checked"] is False
+    assert packet["counts"] == {"detections": 1, "failures": 1, "successes": 1, "total_evidence": 3}
+    assert packet["window_seconds"] == 268
+    assert [t["rule"] for t in packet["timeline"]] == ["5760", "5763", "40112"]
+    assert [t["offset_s"] for t in packet["timeline"]] == [0, 44, 268]
+
+    monkeypatch.setenv("SIEGE_NVIDIA_API_KEY", "unit-test-placeholder")
+    monkeypatch.delenv("SIEGE_CLOUD_LIVE", raising=False)
+    offline_res = asyncio.run(playbook.enhance(case, draft, records))
+    assert offline_res["source"] == "offline"
+    assert "ai_summary" not in offline_res
+
+    captured = {}
+
+    class FakeResp:
+        def raise_for_status(self):
+            return self
+        def json(self):
+            return {"choices": [{"finish_reason": "stop", "message": {
+                "content": "One failed SSH attempt preceded a brute-force detection and a linked success 268 seconds later."
+            }}]}
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_):
+            return False
+        async def post(self, _url, headers=None, json=None):
+            captured["payload"] = json
+            return FakeResp()
+
+    monkeypatch.setenv("SIEGE_CLOUD_LIVE", "true")
+    monkeypatch.setattr(playbook.httpx, "AsyncClient", FakeClient)
+    cloud_res = asyncio.run(playbook.enhance(case, draft, records))
+    assert cloud_res["source"] == "nemotron"
+    assert cloud_res["assessment"] == "Possible successful access"
+    assert "268 seconds" in cloud_res["ai_summary"]
+    sent_user = captured["payload"]["messages"][1]["content"]
+    assert "100.113.46.112" not in sent_user
+    assert "secret-admin" not in sent_user
+    assert "40112" in sent_user
