@@ -1221,15 +1221,18 @@ export function createScene(canvas, onPositions) {
       lastClientX: 0, lastClientY: 0
     };
 
+    let dpr = Math.min(2, window.devicePixelRatio || 1);
     let viewW = window.innerWidth;
     let viewH = window.innerHeight;
     let baseCoverScale = 1;
 
     function syncViewport() {
+      dpr = Math.min(2, window.devicePixelRatio || 1);
       viewW = window.innerWidth;
       viewH = window.innerHeight;
-      canvas.width = viewW;
-      canvas.height = viewH;
+      canvas.width = Math.round(viewW * dpr);
+      canvas.height = Math.round(viewH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.imageSmoothingEnabled = false;
       baseCoverScale = Math.max(viewW / WORLD_W, viewH / WORLD_H);
       clampCamera();
@@ -1869,7 +1872,8 @@ export function createScene(canvas, onPositions) {
         cam.vy *= damp;
         clampCamera();
       }
-      const camAlpha = 1 - Math.exp(-5.4 * dt);
+      const camMoving = Math.abs(cam.targetX - cam.x) > 0.2 || Math.abs(cam.targetY - cam.y) > 0.2 || Math.abs(cam.targetZoom - cam.zoom) > 0.001 || Math.abs(cam.vx) > 0.05 || Math.abs(cam.vy) > 0.05;
+      const camAlpha = 1 - Math.exp(-6.5 * dt);
       if (Math.abs(cam.targetX - cam.x) < 0.2) cam.x = cam.targetX; else cam.x += (cam.targetX - cam.x) * camAlpha;
       if (Math.abs(cam.targetY - cam.y) < 0.2) cam.y = cam.targetY; else cam.y += (cam.targetY - cam.y) * camAlpha;
       if (Math.abs(cam.targetZoom - cam.zoom) < 0.001) cam.zoom = cam.targetZoom; else cam.zoom += (cam.targetZoom - cam.zoom) * camAlpha;
@@ -2250,15 +2254,17 @@ export function createScene(canvas, onPositions) {
         if (vs && vs.arriving && castle) drawBakedEntity(c, vs, castle);
       });
 
-      /* === STEP 2: CRISP PIXELATED BLIT FROM FRAMEBUFFER TO VIEWPORT === */
+      /* === STEP 2: SMOOTH ZOOM TRANSITION, CRISP PIXEL ART WHEN SETTLED === */
       ctx.save();
-      ctx.imageSmoothingEnabled = false;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = camMoving;
+      if (camMoving) ctx.imageSmoothingQuality = 'medium';
 
       const effScale = baseCoverScale * cam.zoom;
-      const drawW = Math.ceil(WORLD_W * effScale);
-      const drawH = Math.ceil(WORLD_H * effScale);
-      const drawX = Math.round(viewW * 0.5 - cam.x * effScale);
-      const drawY = Math.round(viewH * 0.5 - cam.y * effScale);
+      const drawW = camMoving ? WORLD_W * effScale : Math.ceil(WORLD_W * effScale);
+      const drawH = camMoving ? WORLD_H * effScale : Math.ceil(WORLD_H * effScale);
+      const drawX = camMoving ? viewW * 0.5 - cam.x * effScale : Math.round(viewW * 0.5 - cam.x * effScale);
+      const drawY = camMoving ? viewH * 0.5 - cam.y * effScale : Math.round(viewH * 0.5 - cam.y * effScale);
 
       ctx.drawImage(worldCanvas, drawX, drawY, drawW, drawH);
       ctx.restore();
