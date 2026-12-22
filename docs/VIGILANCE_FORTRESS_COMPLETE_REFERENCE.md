@@ -290,7 +290,7 @@ Only 9 fields are requested from OpenSearch (`FIELDS`):
 5. Inserts `(index, document)` into `siege_detection_ids` and attaches evidence row.
 
 ### Scoped Context Refresh (`context_for` & `refresh`)
-- Queries `CONTEXT` rules (`5715`, `5710`, `5716`, `5718`, `5760`) on `[first - 15 min, last + 15 min]` (`size=200`, `track_total_hits=True`) filtered strictly by `agent.id`, `data.srcip`, and `(data.dstuser OR data.srcuser)`.
+- Queries `CONTEXT` rules (`5715`, `40112`, `5710`, `5716`, `5718`, `5760`) on `[first - 15 min, last + 15 min]`, extended up to now while the case is not Approved or Resolved, newest first (`size=200`, `track_total_hits=True`) filtered strictly by `agent.id`, `data.srcip`, and `(data.dstuser OR data.srcuser)`.
 - **Coverage states (`case.coverage`):**
   - `not_checked` — default on new live case
   - `indexed_window` — complete Indexer response within window (`total <= len(hits)`)
@@ -351,6 +351,9 @@ OpenAPI/Swagger docs are intentionally disabled in production (`docs_url=None, r
 | `GET` | `/api/siege/invites` | `admin` | — | `200` unexpired invites `{id, role, expires, created, created_by, recovery_for}` (never the token) | `401`, `403` |
 | `POST` | `/api/siege/invites/{id}/revoke` | `admin` | Path `id` from the list | `200` deletes the invite | `401`, `403`, `404` |
 | `GET` | `/api/siege/audit` | `admin` | — | `200` last 100 sign-in and team events `{at, actor, action, detail}` | `401`, `403` |
+| `GET` | `/api/siege/known` | `admin` | — | `200` known machines `{id, address, name, note, added_by, added}` | `401`, `403` |
+| `POST` | `/api/siege/known` | `admin` | `address` (IP, or range no wider than /16 IPv4 or /48 IPv6), `name`, optional `note` | `200` the new entry; audit "Known machine added" | `401`, `403`, `409` already listed, `422` bad or too-wide address, empty name |
+| `POST` | `/api/siege/known/{known_id}/delete` | `admin` | Path `known_id` | `200`; audit "Known machine removed" | `401`, `403`, `404` |
 | `GET` | `/api/siege/team` | `admin` | — | `200` list of `{id, name, role, username, needs_credentials, active}` | `401`, `403` |
 | `POST` | `/api/siege/team/{member_id}/revoke` | `admin` | Path `member_id`; admins can revoke other admins, never themselves or the last active admin | `200` sets `active=false` & deletes all tokens | `401`, `403`, `404`, `409` self or last admin |
 | `GET` | `/api/siege/agents` | `admin` | — | `200` non-`000` Wazuh agents `{id, name, status}` | `401`, `403`, `503` Manager unreachable |
@@ -599,3 +602,13 @@ Pushed to GitHub (`origin/feat/fortress-soc-improvements`, `6497042`) and **depl
 - **P1 Professional Case Queue (`api.py`, `main.jsx`, `siege.css`):** Backend SQL filtering (`priority`, `status`, `endpoint`, `ownership`), sorting (`recent`, `priority`), and `25`/page pagination with `total`/`next_offset` in the `Cases` dialog.
 - **Local Verification Results:** `pytest backend/tests -q` → `80 passed, 5 warnings`; `node --test frontend/tests/presentation.test.mjs` → `5 pass, 0 fail`; `npm --prefix frontend run build` → `built in 406ms`; both Playwright E2E scripts passed with `0` page errors (`docs/screenshots/01..05-*.png`).
 - **Scope Preserved:** FYP 1 remains strictly scoped to read-only SSH brute-force investigation (no SOAR, no endpoint blocking, no extra agents, no cloud AI during background context retrieval).
+
+## Attack status and known machines
+
+Every case view carries three extra fields:
+
+- `last_attempt`: the newest evidence record (failure, success or alarm) Fortress holds for the case.
+- `attempts_per_minute`: login attempts (failures and successes) in the 10 minutes before `last_attempt`, divided by the minutes they span (at least 1). `null` with fewer than two attempts.
+- `known_source`: the most specific known-machine entry whose address or range contains the case IP, or `null`.
+
+The UI labels a case **Still active** when the last attempt is at most 5 minutes old, **Quiet for N min** up to 30 minutes, and **Stopped** after that, and says how long ago Wazuh was last checked. A check older than 5 minutes is flagged, because newer attempts may not have been collected yet. Known machines are named on the case, but the analyst still picks the outcome: a known machine is a lead, not a verdict.

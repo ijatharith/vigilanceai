@@ -8,6 +8,7 @@ import threading
 import time
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta
+from ipaddress import ip_network
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -17,8 +18,8 @@ from sqlalchemy import and_, case as sql_case, delete, func, or_, select
 
 from app.integrations.wazuh import wazuh
 from app.siege import collect, playbook
-from app.siege.store import (Activity, AuthEvent, Base, Case, Endpoint, Evidence, Member, Monitor, Token, case_view, check_password,
-                              connect, digest, ensure_schema, evidence_for, hash_password, now, uid)
+from app.siege.store import (Activity, AuthEvent, Base, Case, Endpoint, Evidence, KnownSource, Member, Monitor, Token, case_view,
+                              check_password, connect, digest, ensure_schema, evidence_for, hash_password, known_view, now, uid)
 
 COOKIE = "vigil_siege"
 PREFIX = "/api/siege"
@@ -136,6 +137,23 @@ def clean_dashboard_url(raw):
     if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None or parsed.password is not None:
         raise HTTPException(422, "Enter a valid http:// or https:// URL without embedded credentials.")
     return cleaned
+
+
+class Known(BaseModel):
+    address: str = Field(max_length=64)
+    name: str = Field(max_length=80)
+    note: str = Field(default="", max_length=200)
+
+
+def clean_network(raw):
+    """A single address or a range no wider than /16 (IPv4) or /48 (IPv6), so one entry can't cover the internet."""
+    try:
+        network = ip_network((raw or "").strip(), strict=False)
+    except ValueError:
+        raise HTTPException(422, "Enter an IP address such as 100.64.0.5, or a range such as 10.0.0.0/24.") from None
+    if network.prefixlen < (16 if network.version == 4 else 48):
+        raise HTTPException(422, "That range is too wide. Use /16 or narrower for IPv4, /48 or narrower for IPv6.")
+    return str(network)
 
 
 class Fixture(BaseModel):
@@ -491,6 +509,39 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
             mon.dashboard_note = note if url else None
             record(db, admin.name, "Wazuh link updated", url=url or "(cleared)")
             return {"url": mon.dashboard_url, "note": mon.dashboard_note}
+
+    @app.get(PREFIX + "/known")
+    def known_sources(request: Request):
+        with sessions() as db:
+            current(db, request, ("admin",))
+            return [known_view(row) for row in db.scalars(select(KnownSource).order_by(KnownSource.network))]
+
+    @app.post(PREFIX + "/known")
+    def add_known_source(data: Known, request: Request):
+        network, name, note = clean_network(data.address), data.name.strip(), data.note.strip() or None
+        if not name:
+            raise HTTPException(422, "Give the machine a name, for example Kali lab VM.")
+        with sessions.begin() as db:
+            admin = current(db, request, ("admin",))
+            if db.scalar(select(KnownSource.id).where(KnownSource.network == network)):
+                raise HTTPException(409, "That address is already on the list.")
+            row = KnownSource(network=network, name=name, note=note, added_by=admin.name)
+            db.add(row)
+            db.flush()
+            view = known_view(row)
+            record(db, admin.name, "Known machine added", machine=name, address=view["address"])
+            return view
+
+    @app.post(PREFIX + "/known/{known_id}/delete")
+    def remove_known_source(known_id: str, request: Request):
+        with sessions.begin() as db:
+            admin = current(db, request, ("admin",))
+            row = db.get(KnownSource, known_id)
+            if not row:
+                raise HTTPException(404, "That machine is no longer on the list.")
+            record(db, admin.name, "Known machine removed", machine=row.name, address=known_view(row)["address"])
+            db.delete(row)
+        return {"ok": True}
 
     @app.get(PREFIX + "/cases")
     def cases(

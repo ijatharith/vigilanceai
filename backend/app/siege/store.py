@@ -4,7 +4,7 @@ import hashlib
 import hmac
 import secrets
 from datetime import UTC, datetime, timedelta
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_network
 
 from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, UniqueConstraint, create_engine, inspect, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
@@ -87,6 +87,55 @@ class AuthEvent(Base):
     actor: Mapped[str] = mapped_column(String(80))
     action: Mapped[str] = mapped_column(String(40))
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class KnownSource(Base):
+    """An admin-named machine or network, e.g. the Kali lab VM. Stored as a CIDR network; a single address is a /32 or /128."""
+    __tablename__ = "siege_known_sources"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    network: Mapped[str] = mapped_column(String(49), unique=True)
+    name: Mapped[str] = mapped_column(String(80))
+    note: Mapped[str | None] = mapped_column(String(200))
+    added_by: Mapped[str] = mapped_column(String(80))
+    added: Mapped[str] = mapped_column(String(32), default=now)
+
+
+def known_view(row):
+    network = ip_network(row.network)
+    address = str(network.network_address) if network.prefixlen == network.max_prefixlen else str(network)
+    return dict(id=row.id, address=address, name=row.name, note=row.note, added_by=row.added_by, added=row.added)
+
+
+def known_source_for(db, ip):
+    """The most specific known machine or network containing ip, or None."""
+    try:
+        address = ip_address(ip) if ip else None
+    except ValueError:
+        address = None
+    if address is None:
+        return None
+    best = None
+    for row in db.scalars(select(KnownSource)):
+        network = ip_network(row.network)
+        if network.version == address.version and address in network and (best is None or network.prefixlen > best[0]):
+            best = (network.prefixlen, row)
+    return known_view(best[1]) if best else None
+
+
+ACTIVITY_WINDOW = timedelta(minutes=10)
+
+
+def attempt_activity(records):
+    """(last attempt, login attempts per minute over the 10 minutes before it). Rate is None with fewer than two attempts."""
+    if not records:
+        return None, None
+    last = max(e.at for e in records)
+    cutoff = (datetime.fromisoformat(last) - ACTIVITY_WINDOW).isoformat(timespec="milliseconds")
+    recent = sorted(datetime.fromisoformat(e.at) for e in records if e.kind in ("failure", "success") and e.at >= cutoff)
+    if len(recent) < 2:
+        return last, None
+    minutes = max(1.0, (recent[-1] - recent[0]).total_seconds() / 60)
+    return last, round(len(recent) / minutes, 1)
 
 
 class Endpoint(Base):
@@ -287,6 +336,7 @@ def case_view(db, case, detail=False, checking=False):
     active_draft = case.submitted if case.status in ("Awaiting Review", "Approved", "Resolved") else case.draft
     draft_stale = bool(active_draft and active_draft.get("evidence_version") != case.evidence_version)
     preliminary = draft_for(case, records)
+    last_attempt, per_minute = attempt_activity(records)
     disposition = active_draft.get("disposition") if active_draft else None
     if disposition:
         disposition_label = DISPOSITIONS.get(disposition, disposition)
@@ -304,7 +354,8 @@ def case_view(db, case, detail=False, checking=False):
                   context_checked=case.context_checked, context_attempted=case.context_attempted,
                   draft_stale=draft_stale, preliminary_assessment=preliminary["assessment"],
                   disposition=disposition, disposition_label=disposition_label,
-                  draft_pending=bool(case.job and case.job_expires > now()))
+                  draft_pending=bool(case.job and case.job_expires > now()),
+                  last_attempt=last_attempt, attempts_per_minute=per_minute, known_source=known_source_for(db, case.ip))
     if detail:
         trail = list(db.scalars(select(Activity).where(Activity.case_id == case.id).order_by(Activity.at.desc(), Activity.id.desc()).limit(100)))
         reviewer = next((a.actor for a in trail if a.action in ("review", "resolve")), None)

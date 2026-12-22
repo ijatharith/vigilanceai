@@ -4,6 +4,7 @@ import {createScene} from "./scene";
 import {actionSound, createSound, draftReady} from "./sound";
 import {caseEvents, createNotifier, dueReminders, shouldNotify, tabTitle, toastText} from "./alerts";
 import {mitreName, ruleInfo, ruleSummary} from "./rules";
+import {attackActivity} from "./activity";
 import "./siege.css";
 
 const sound = createSound();
@@ -24,18 +25,18 @@ const INVITE_HOURS = [[1, "1 hour"], [4, "4 hours"], [24, "24 hours"], [72, "3 d
 const inviteCode = (value) => (value.includes("#") ? value.slice(value.lastIndexOf("#") + 1) : value).trim();
 const eventDetailText = (d = {}) => {
   const parts = [d.member, d.role, d.username && "@" + d.username, d.recovery_for && "recovery for " + d.recovery_for, d.hours && d.hours + "h",
-    d.url, d.status && [d.endpoint, d.ip, d.account].filter(Boolean).join(" / "), d.cases_returned && d.cases_returned + " case(s) back to queue",
+    d.machine && d.machine + " (" + d.address + ")", d.url, d.status && [d.endpoint, d.ip, d.account].filter(Boolean).join(" / "), d.cases_returned && d.cases_returned + " case(s) back to queue",
     d.reason && "\u201c" + d.reason + "\u201d"].filter(Boolean);
   return parts.join(" · ");
 };
 const eventCategory = (action) => {
   if (action === "Case deleted" || action === "Member deleted") return "deletions";
-  if (["Joined", "Invite created", "Invite revoked", "Member revoked", "Credentials set", "Wazuh link updated"].includes(action)) return "team";
+  if (["Joined", "Invite created", "Invite revoked", "Member revoked", "Credentials set", "Wazuh link updated", "Known machine added", "Known machine removed"].includes(action)) return "team";
   return "auth";
 };
 const eventBadgeClass = (action) => {
   if (["Case deleted", "Member deleted", "Member revoked", "Sign-in failed", "Invite rejected"].includes(action)) return "badge critical";
-  if (["Joined", "Invite created", "Invite revoked", "Credentials set", "Wazuh link updated"].includes(action)) return "badge outcome";
+  if (["Joined", "Invite created", "Invite revoked", "Credentials set", "Wazuh link updated", "Known machine added"].includes(action)) return "badge outcome";
   return "badge neutral";
 };
 const slug = (value) => String(value || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -190,6 +191,7 @@ function App() {
   const [wazuhUrl, setWazuhUrl] = useState("");
   const [wazuhNote, setWazuhNote] = useState("");
   const [wazuhSaved, setWazuhSaved] = useState("");
+  const [known, setKnown] = useState([]);
   const scene = useRef(null), canvas = useRef(null), labels = useRef(null);
   const frame = useRef({castles:[], cases:[]});
   const detailRequest = useRef(0), listRequest = useRef(0), queueRequest = useRef(0);
@@ -371,7 +373,8 @@ function App() {
     loadQueue(mode, DEFAULT_FILTERS, 0);
   }
   async function loadTeam() {
-    const [m, p, ev] = await Promise.allSettled([api("/team"), api("/invites"), api("/audit")]);
+    const [m, p, ev, k] = await Promise.allSettled([api("/team"), api("/invites"), api("/audit"), api("/known")]);
+    setKnown(k.status==="fulfilled"?k.value:[]);
     setMembers(m.status==="fulfilled"?m.value:[]);
     setPending(p.status==="fulfilled"?p.value:[]);
     setEvents(ev.status==="fulfilled"?ev.value:[]);
@@ -394,10 +397,22 @@ function App() {
         setCopied(false);
         if (copyTimer.current) clearTimeout(copyTimer.current);
       }
-      if(path.startsWith("/team/")||path.startsWith("/invites")) await loadTeam();
+      if(path.startsWith("/team/")||path.startsWith("/invites")||path.startsWith("/known")) await loadTeam();
       await refresh();
     }
     catch(e){setError(e.message);}
+  }
+  async function addKnown(event) {
+    event.preventDefault(); setError("");
+    const form=event.currentTarget, info=new FormData(form);
+    try {
+      await api("/known",{address:String(info.get("address")),name:String(info.get("name")),note:String(info.get("note")||"")});
+      form.reset(); await Promise.all([loadTeam(), refresh()]);
+    } catch(e){setError(e.message);}
+  }
+  function removeKnown(k) {
+    if (!confirm("Remove " + k.name + " (" + k.address + ") from known machines?")) return;
+    adminAction("/known/" + k.id + "/delete", {});
   }
   async function saveWazuhLink(url, note) {
     setBusy(true); setError(""); setWazuhSaved("");
@@ -500,7 +515,7 @@ function App() {
   async function logout() {
     try {
       await api("/logout",{}); listRequest.current++; queueRequest.current++; closeCase(); setSession(null); setView(null); setInvite(null); setCopied(false); setAgents([]); setMembers([]);
-      setPending([]); setEvents([]); setAuthMode("signin");
+      setPending([]); setEvents([]); setKnown([]); setAuthMode("signin");
       setQueueData({cases:[],total:0,offset:0,next_offset:null,endpoints:[]}); setQueueFilters(DEFAULT_FILTERS); setQueueError("");
       setRemoved([]); setSnapshot({endpoints:[],cases:[]});
       if (copyTimer.current) clearTimeout(copyTimer.current);
@@ -515,6 +530,7 @@ function App() {
   const dispReason=edited?.disposition_reason??draft?.disposition_reason??"";
   const dispHandoff=edited?.handoff_note??draft?.handoff_note??"";
   const dispHelp=DISPOSITIONS.find(d=>d.id===dispValue)?.help||"";
+  const liveness=selected&&selected.status!=="Resolved"?attackActivity(selected):null;
   const showOutcome=Boolean(selected&&["Awaiting Review","Approved","Resolved"].includes(selected.status));
   const queueEndpoints=snapshot.endpoints.length?snapshot.endpoints:queueData.endpoints;
   const queueStart=queueData.total===0?0:queueData.offset+1;
@@ -607,7 +623,7 @@ function App() {
     {session&&snapshot.endpoints.length===0&&!selected&&<section className="empty glass"><strong>No fortresses selected</strong><p className="muted">Choose a monitored endpoint in Team &amp; setup.</p></section>}
     {session&&error&&!selected&&!view&&<p className="floating-error glass" role="alert">{error}</p>}
     {session&&selected&&<aside className="panel glass" aria-label="Case investigation">
-      <div className="panel-head"><div className="panel-head-info"><div className="badge-group"><span className={"badge "+selected.priority.toLowerCase()}>{selected.priority}</span><span className={statusBadgeClass(selected.status)}>{selected.status}</span>{selected.synthetic&&<span className="badge demo">Demo</span>}{isIncompleteCoverage(selected.context_state)&&<span className="badge warning">{selected.context_state==="checking"?"Checking context…":"Incomplete coverage"}</span>}{selected.context_state==="checking"&&!isIncompleteCoverage(selected.context_state)&&<span className="badge status status-new">Checking context…</span>}{selected.draft_stale&&<span className="badge warning">Draft stale</span>}</div>
+      <div className="panel-head"><div className="panel-head-info"><div className="badge-group"><span className={"badge "+selected.priority.toLowerCase()}>{selected.priority}</span><span className={statusBadgeClass(selected.status)}>{selected.status}</span>{selected.synthetic&&<span className="badge demo">Demo</span>}{isIncompleteCoverage(selected.context_state)&&<span className="badge warning">{selected.context_state==="checking"?"Checking context…":"Incomplete coverage"}</span>}{selected.context_state==="checking"&&!isIncompleteCoverage(selected.context_state)&&<span className="badge status status-new">Checking context…</span>}{selected.draft_stale&&<span className="badge warning">Draft stale</span>}{liveness&&<span className={"badge activity activity-"+liveness.state}>{liveness.label}</span>}{selected.known_source&&<span className="badge known" title={selected.known_source.address}>Known: {selected.known_source.name}</span>}</div>
         <h1>{selected.endpoint_name}</h1><p className="meta-line">SSH brute force · <span className="mono">{shortId(selected.id)}</span></p></div>
         <button className="icon" aria-label="Close case panel" onClick={closeCase}><Icon name="close" size={16}/></button></div>
       <div className="tabs" aria-label="Case sections">{["Overview","Evidence","Timeline"].map(t=><button key={t} aria-pressed={tab===t} onClick={()=>setTab(t)}>{t}</button>)}</div>
@@ -615,6 +631,18 @@ function App() {
         {error&&<p className="error" role="alert">{error}</p>}
         {tab==="Overview"&&<>
           {selected.draft_stale&&<p className="notice warning" role="status"><strong>Draft outdated:</strong> New evidence or coverage arrived after this draft was generated. {canEdit?"Regenerate with Investigate with AI before submitting.":canReview&&selected.status==="Awaiting Review"?"Request changes so the analyst submits an updated draft.":"An updated draft is required before approval."}</p>}
+          {(liveness||selected.source_ip)&&<section className="card attack-status" aria-labelledby="attack-status-title"><h2 id="attack-status-title">Is it still happening?</h2>
+            {liveness?<>
+              <p className={"activity-line activity-"+liveness.state}><i aria-hidden="true"/><strong>{liveness.label}</strong> <span>{liveness.detail}</span></p>
+              <p className="meta-line">{liveness.checked}{liveness.stale&&(canEdit?". Press Refresh evidence to check Wazuh again.":". Newer attempts may not show until Wazuh is checked again.")}</p>
+            </>:<p className="muted">No login attempts recorded for this case yet.</p>}
+            <h3>Who is it?</h3>
+            {selected.known_source?<div className="known-match">
+              <p><strong>Known machine: {selected.known_source.name}</strong> <span className="mono">({selected.known_source.address})</span></p>
+              {selected.known_source.note&&<p>{selected.known_source.note}</p>}
+              <p className="meta-line">Added by {selected.known_source.added_by}. If this activity was expected, the outcome is probably Authorised / benign activity. Still confirm with whoever uses it, and name them in the justification.</p>
+            </div>:<p className="muted">{selected.source_ip?<><span className="mono">{selected.source_ip}</span> is not on the known machines list. Treat it as unknown until you find out who it is.</>:"No source IP recorded."}</p>}
+          </section>}
           <section className="card"><h2>Why this case opened</h2><p>{selected.priority_reason}.</p>
             <dl>
               <div><dt>Wazuh severity</dt><dd>{selected.wazuh_severity} · <span className="mono">L{selected.level}</span></dd></div>
@@ -627,7 +655,7 @@ function App() {
               <div><dt>Coverage</dt><dd>{coverageLabel(selected.context_state)}</dd></div>
               <div><dt>Post-login activity</dt><dd>Not checked</dd></div>
               <div><dt>Last context check</dt><dd className="mono">{selected.context_checked?clock(selected.context_checked):"Not checked"}</dd></div>
-              {selected.context_attempted&&selected.context_attempted!==selected.context_checked&&<div><dt>Last attempt</dt><dd className="mono">{clock(selected.context_attempted)}</dd></div>}
+              {selected.context_attempted&&selected.context_attempted!==selected.context_checked&&<div><dt>Last check attempt</dt><dd className="mono">{clock(selected.context_attempted)}</dd></div>}
             </dl>
             <p className="meta-line">Counts reflect returned indexed coverage only, not total network activity.</p>
           </section>
@@ -725,7 +753,7 @@ function App() {
         {!queueLoading&&!queueError&&queueData.cases.length===0&&<p className="muted empty-list">No cases match these filters.</p>}
         {queueData.cases.map(c=><button className="case-row" key={c.id} onClick={()=>openCase(c.id)}>
           <span className="case-row-main"><strong>{c.endpoint_name}</strong><small><span className="mono">{shortId(c.id)}</span> · {c.owner||"Unassigned"}</small></span>
-          <span className="badge-group">{c.synthetic&&<span className="badge demo">Demo</span>}<span className={"badge "+c.priority.toLowerCase()}>{c.priority}</span><span className={statusBadgeClass(c.status)}>{c.status}</span><span className={"badge "+(isIncompleteCoverage(c.context_state)?"warning":"neutral")}>{shortCoverageLabel(c.context_state)}</span>{mode==="history"&&<span className={"badge outcome"+(c.disposition?"":" demo")}>{c.disposition_label||"Not recorded (legacy case)"}</span>}</span>
+          <span className="badge-group">{c.synthetic&&<span className="badge demo">Demo</span>}<span className={"badge "+c.priority.toLowerCase()}>{c.priority}</span><span className={statusBadgeClass(c.status)}>{c.status}</span><span className={"badge "+(isIncompleteCoverage(c.context_state)?"warning":"neutral")}>{shortCoverageLabel(c.context_state)}</span>{mode!=="history"&&(a=>a&&<span className={"badge activity activity-"+a.state}>{a.label}</span>)(attackActivity(c))}{c.known_source&&<span className="badge known">Known: {c.known_source.name}</span>}{mode==="history"&&<span className={"badge outcome"+(c.disposition?"":" demo")}>{c.disposition_label||"Not recorded (legacy case)"}</span>}</span>
           <small className="case-time mono">{clock(c.last)}</small>
         </button>)}
       </div>
@@ -825,6 +853,27 @@ function App() {
             </div>;
           })}
         </div>
+      </section>
+      <section className="setup-section">
+        <h2>Known machines</h2>
+        <p className="muted">Machines you already know, such as the Kali lab VM or a vulnerability scanner. Cases from these addresses show the name, so analysts know who it is.</p>
+        <form className="known-form" onSubmit={addKnown}>
+          <label>IP address or range<input name="address" required maxLength={64} className="mono" placeholder="100.64.0.5 or 10.0.0.0/24" autoComplete="off" spellCheck={false}/></label>
+          <label>Name<input name="name" required maxLength={80} placeholder="Kali lab VM" autoComplete="off"/></label>
+          <label>Note (optional)<input name="note" maxLength={200} placeholder="Authorised pentest box, used by Izzat" autoComplete="off"/></label>
+          <div className="actions"><button className="primary">Add machine</button></div>
+        </form>
+        {known.length===0?<p className="muted">No known machines yet.</p>:<div className="member-list">
+          {known.map(k=><div className="member-row" key={k.id}>
+            <div className="member-info">
+              <strong>{k.name}</strong>
+              <span className="meta-line mono">{k.address}</span>
+              {k.note&&<span className="meta-line">{k.note}</span>}
+              <span className="meta-line">Added by {k.added_by} · {clock(k.added)}</span>
+            </div>
+            <div className="member-action"><button onClick={()=>removeKnown(k)} aria-label={"Remove "+k.name}>Remove</button></div>
+          </div>)}
+        </div>}
       </section>
       <section className="setup-section">
         <h2>Wazuh Dashboard</h2>

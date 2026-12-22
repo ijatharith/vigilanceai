@@ -126,18 +126,29 @@ async def watch(sessions, coordinator=None):
         await asyncio.sleep(5)
 
 
-async def context_for(case):
-    if case.synthetic:
-        return [], "fixture"
-    if not case.ip or not case.account:
-        return [], "identity_missing"
+def context_query(case, moment):
+    """Logins from the case's IP and account. While the case is open the window runs up to now, so the
+    analyst can see whether the attempts are still happening; newest first, so the latest are never cut off."""
     iso = lambda value, delta: (datetime.fromisoformat(value) + timedelta(minutes=delta)).isoformat(timespec="milliseconds")
-    body = search_body(CONTEXT, [case.endpoint], iso(case.first, -15), iso(case.last, 15), 200)
+    end = iso(case.last, 15)
+    if case.status not in ("Approved", "Resolved") and datetime.fromisoformat(moment) > datetime.fromisoformat(end):
+        end = moment
+    body = search_body(CONTEXT, [case.endpoint], iso(case.first, -15), end, 200)
+    body["sort"] = [{"timestamp": "desc"}]
     filters = body["query"]["bool"]["filter"]
     filters.extend([{"term": {"data.srcip": case.ip}}, {"bool": {"should": [
         {"term": {"data.dstuser": case.account}}, {"term": {"data.srcuser": case.account}},
     ], "minimum_should_match": 1}}])
     body["track_total_hits"] = True
+    return body
+
+
+async def context_for(case):
+    if case.synthetic:
+        return [], "fixture"
+    if not case.ip or not case.account:
+        return [], "identity_missing"
+    body = context_query(case, now())
     try:
         async with client() as conn:
             response = await conn.post(base() + "/wazuh-alerts-4.x-*/_search", json=body)
