@@ -22,11 +22,21 @@ const clock = (value) => value ? new Date(value).toLocaleString([], {month:"shor
 const shortId = (value) => value.slice(0, 8);
 const INVITE_HOURS = [[1, "1 hour"], [4, "4 hours"], [24, "24 hours"], [72, "3 days"], [168, "7 days"]];
 const inviteCode = (value) => (value.includes("#") ? value.slice(value.lastIndexOf("#") + 1) : value).trim();
-const eventDetail = (d = {}) => {
+const eventDetailText = (d = {}) => {
   const parts = [d.member, d.role, d.username && "@" + d.username, d.recovery_for && "recovery for " + d.recovery_for, d.hours && d.hours + "h",
     d.status && [d.endpoint, d.ip, d.account].filter(Boolean).join(" / "), d.cases_returned && d.cases_returned + " case(s) back to queue",
     d.reason && "\u201c" + d.reason + "\u201d"].filter(Boolean);
-  return parts.length ? " · " + parts.join(" · ") : "";
+  return parts.join(" · ");
+};
+const eventCategory = (action) => {
+  if (action === "Case deleted" || action === "Member deleted") return "deletions";
+  if (["Joined", "Invite created", "Invite revoked", "Member revoked", "Credentials set"].includes(action)) return "team";
+  return "auth";
+};
+const eventBadgeClass = (action) => {
+  if (["Case deleted", "Member deleted", "Member revoked", "Sign-in failed", "Invite rejected"].includes(action)) return "badge critical";
+  if (["Joined", "Invite created", "Invite revoked", "Credentials set"].includes(action)) return "badge outcome";
+  return "badge neutral";
 };
 const slug = (value) => String(value || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const statusBadgeClass = (value) => "badge status status-" + slug(value);
@@ -170,6 +180,8 @@ function App() {
   const [inviteHours, setInviteHours] = useState(24);
   const [pending, setPending] = useState([]);
   const [events, setEvents] = useState([]);
+  const [activityFilter, setActivityFilter] = useState("all");
+  const [showAllActivity, setShowAllActivity] = useState(false);
   const [deleteReason, setDeleteReason] = useState("");
   const [openInfoId, setOpenInfoId] = useState(null);
   const [copiedDocId, setCopiedDocId] = useState(null);
@@ -360,7 +372,7 @@ function App() {
     setEvents(ev.status==="fulfilled"?ev.value:[]);
   }
   async function team() {
-    setView("team"); setInvite(null); setCopied(false); setError("");
+    setView("team"); setInvite(null); setCopied(false); setActivityFilter("all"); setShowAllActivity(false); setError("");
     if (copyTimer.current) clearTimeout(copyTimer.current);
     const [a] = await Promise.allSettled([api("/agents"), loadTeam()]);
     setAgents(a.status==="fulfilled"?a.value:[]);
@@ -747,10 +759,31 @@ function App() {
         </div>
       </section>
       <section className="setup-section">
-        <h2>Admin activity</h2>
-        {events.length===0?<p className="muted">No activity recorded yet.</p>:<ul className="activity-log">
-          {events.slice(0,25).map((e,i)=><li key={i}><span className="mono meta-line">{clock(e.at)}</span> <strong>{e.actor}</strong> {e.action}<span className="meta-line">{eventDetail(e.detail)}</span></li>)}
-        </ul>}
+        {(() => {
+          const filteredEvents = activityFilter === "all" ? events : events.filter(e => eventCategory(e.action) === activityFilter);
+          const visibleEvents = showAllActivity ? filteredEvents.slice(0, 50) : filteredEvents.slice(0, 6);
+          const cap = Math.min(filteredEvents.length, 50);
+          return <>
+            <div className="activity-head">
+              <h2>Admin activity</h2>
+              <div className="activity-filters" role="group" aria-label="Filter admin activity">
+                {[["all","All"],["deletions","Deletions"],["team","Team"],["auth","Sign-ins"]].map(([k,l])=><button key={k} type="button" aria-pressed={activityFilter===k} onClick={()=>{setActivityFilter(k);setShowAllActivity(false);}}>{l}</button>)}
+              </div>
+            </div>
+            {filteredEvents.length===0?<p className="muted">No matching activity recorded.</p>:<>
+              <ul className={"activity-log"+(showAllActivity?" expanded":"")}>
+                {visibleEvents.map((e,i)=>{const detail=eventDetailText(e.detail);return <li className="activity-item" key={i}>
+                  <div className="activity-top">
+                    <span className="activity-left"><span className={eventBadgeClass(e.action)}>{e.action}</span><strong>{e.actor}</strong></span>
+                    <span className="mono activity-time">{clock(e.at)}</span>
+                  </div>
+                  {detail&&<p className="activity-detail">{detail}</p>}
+                </li>;})}
+              </ul>
+              {filteredEvents.length>6&&<button type="button" className="activity-more" onClick={()=>setShowAllActivity(!showAllActivity)}>{showAllActivity?"Show less":`Show all (${cap})`}</button>}
+            </>}
+          </>;
+        })()}
       </section>
       <section className="setup-section">
         <h2>Monitored endpoints</h2>
