@@ -816,3 +816,37 @@ def test_admin_can_delete_case_permanently_and_delete_member():
         assert returned["owner"] is None
         audit2 = admin.get("/api/siege/audit").json()
         assert any(e["action"] == "Member deleted" and e["detail"].get("cases_returned") == 1 for e in audit2)
+
+
+def test_wazuh_dashboard_link_validation_auth_and_privacy():
+    from app.siege.api import create_app
+
+    application = create_app("sqlite+pysqlite:///:memory:",
+                             bootstrap_token="fixture-bootstrap-token-only", secure_cookies=False)
+    with TestClient(application) as admin, TestClient(application) as reviewer:
+        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Admin",
+                                                   "username": "admin_wlink", "password": "test-password-1"}).status_code == 200
+        tok = admin.post("/api/siege/invites", json={"role": "reviewer"}).json()["token"]
+        assert reviewer.post("/api/siege/join", json={"token": tok, "name": "Reviewer",
+                                                      "username": "rev_wlink", "password": "test-password-2"}).status_code == 200
+
+        assert reviewer.post("/api/siege/wazuh-link", json={"url": "https://wazuh.example.test/"}).status_code == 403
+        for bad in ("javascript:alert(1)", "ftp://wazuh.example.test/", "https://user:pass@wazuh.example.test/", "not-a-url"):
+            assert admin.post("/api/siege/wazuh-link", json={"url": bad}).status_code == 422
+
+        saved = admin.post("/api/siege/wazuh-link", json={"url": "https://wazuh.example.test/", "note": "Requires Tailscale"})
+        assert saved.status_code == 200
+        assert saved.json() == {"url": "https://wazuh.example.test/", "note": "Requires Tailscale"}
+
+        health = admin.get("/api/siege/health").json()
+        assert "dashboard_url" not in health and "wazuh.example.test" not in str(health)
+
+        listing = reviewer.get("/api/siege/cases").json()
+        assert listing["wazuh"] == {"url": "https://wazuh.example.test/", "note": "Requires Tailscale"}
+
+        audit = admin.get("/api/siege/audit").json()
+        assert any(e["action"] == "Wazuh link updated" and e["detail"].get("url") == "https://wazuh.example.test/" for e in audit)
+
+        cleared = admin.post("/api/siege/wazuh-link", json={"url": "", "note": "ignored"})
+        assert cleared.status_code == 200
+        assert cleared.json() == {"url": None, "note": None}

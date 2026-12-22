@@ -104,6 +104,8 @@ class Monitor(Base):
     checked: Mapped[str | None] = mapped_column(String(32))
     status: Mapped[str] = mapped_column(String(32), default="waiting")
     epoch: Mapped[int] = mapped_column(default=0)
+    dashboard_url: Mapped[str | None] = mapped_column(String(255))
+    dashboard_note: Mapped[str | None] = mapped_column(String(280))
 
 
 class Case(Base):
@@ -171,6 +173,7 @@ LATER_COLUMNS = {
     "siege_cases": {"context_checked": "VARCHAR(32)", "context_attempted": "VARCHAR(32)"},
     "siege_members": {"username": "VARCHAR(32)", "password_hash": "VARCHAR(255)"},
     "siege_tokens": {"created_by": "VARCHAR(32)", "created": "VARCHAR(32)"},
+    "siege_monitor": {"dashboard_url": "VARCHAR(255)", "dashboard_note": "VARCHAR(280)"},
 }
 
 

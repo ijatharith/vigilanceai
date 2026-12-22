@@ -9,6 +9,7 @@ import time
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -118,6 +119,23 @@ class Change(BaseModel):
 class EndpointChoice(BaseModel):
     id: str = Field(pattern=r"^[0-9]{3,12}$")
     active: bool = True
+
+
+class WazuhLink(BaseModel):
+    url: str = Field(default="", max_length=255)
+    note: str = Field(default="", max_length=280)
+
+
+def clean_dashboard_url(raw):
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    if any(not (32 < ord(ch) < 127) for ch in cleaned):
+        raise HTTPException(422, "Enter a valid http:// or https:// URL without embedded credentials.")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        raise HTTPException(422, "Enter a valid http:// or https:// URL without embedded credentials.")
+    return cleaned
 
 
 class Fixture(BaseModel):
@@ -462,6 +480,18 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
             mon.cursor = None
         return {"ok": True}
 
+    @app.post(PREFIX + "/wazuh-link")
+    def set_wazuh_link(data: WazuhLink, request: Request):
+        url = clean_dashboard_url(data.url)
+        note = data.note.strip() or None
+        with sessions.begin() as db:
+            admin = current(db, request, ("admin",))
+            mon = db.get(Monitor, 1, with_for_update=True)
+            mon.dashboard_url = url
+            mon.dashboard_note = note if url else None
+            record(db, admin.name, "Wazuh link updated", url=url or "(cleared)")
+            return {"url": mon.dashboard_url, "note": mon.dashboard_note}
+
     @app.get(PREFIX + "/cases")
     def cases(
         request: Request,
@@ -499,10 +529,12 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
                 ordering.insert(0, rank.desc())
             total = db.scalar(select(func.count(Case.id)).where(*conditions)) or 0
             records = list(db.scalars(select(Case).where(*conditions).order_by(*ordering).offset(safe_offset).limit(safe_limit)))
+            mon = db.get(Monitor, 1)
             return {"cases": [case_view(db, c, checking=coordinator.is_pending(c.id)) for c in records],
                     "total": total,
                     "offset": safe_offset,
                     "next_offset": safe_offset + safe_limit if safe_offset + safe_limit < total else None,
+                    "wazuh": {"url": mon.dashboard_url if mon else None, "note": mon.dashboard_note if mon else None},
                     "endpoints": [{"id": e.id, "name": e.name, "synthetic": e.synthetic}
                                   for e in db.scalars(select(Endpoint).where(Endpoint.active).order_by(Endpoint.id))]}
 

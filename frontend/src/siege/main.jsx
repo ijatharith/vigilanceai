@@ -24,18 +24,18 @@ const INVITE_HOURS = [[1, "1 hour"], [4, "4 hours"], [24, "24 hours"], [72, "3 d
 const inviteCode = (value) => (value.includes("#") ? value.slice(value.lastIndexOf("#") + 1) : value).trim();
 const eventDetailText = (d = {}) => {
   const parts = [d.member, d.role, d.username && "@" + d.username, d.recovery_for && "recovery for " + d.recovery_for, d.hours && d.hours + "h",
-    d.status && [d.endpoint, d.ip, d.account].filter(Boolean).join(" / "), d.cases_returned && d.cases_returned + " case(s) back to queue",
+    d.url, d.status && [d.endpoint, d.ip, d.account].filter(Boolean).join(" / "), d.cases_returned && d.cases_returned + " case(s) back to queue",
     d.reason && "\u201c" + d.reason + "\u201d"].filter(Boolean);
   return parts.join(" · ");
 };
 const eventCategory = (action) => {
   if (action === "Case deleted" || action === "Member deleted") return "deletions";
-  if (["Joined", "Invite created", "Invite revoked", "Member revoked", "Credentials set"].includes(action)) return "team";
+  if (["Joined", "Invite created", "Invite revoked", "Member revoked", "Credentials set", "Wazuh link updated"].includes(action)) return "team";
   return "auth";
 };
 const eventBadgeClass = (action) => {
   if (["Case deleted", "Member deleted", "Member revoked", "Sign-in failed", "Invite rejected"].includes(action)) return "badge critical";
-  if (["Joined", "Invite created", "Invite revoked", "Credentials set"].includes(action)) return "badge outcome";
+  if (["Joined", "Invite created", "Invite revoked", "Credentials set", "Wazuh link updated"].includes(action)) return "badge outcome";
   return "badge neutral";
 };
 const slug = (value) => String(value || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -115,6 +115,8 @@ function Icon({name, size = 16, className}) {
       return <svg {...props}><polygon points="4 9.5 8 9.5 13 5 13 19 8 14.5 4 14.5 4 9.5"/><line x1="16.5" y1="9.5" x2="21.5" y2="14.5"/><line x1="21.5" y1="9.5" x2="16.5" y2="14.5"/></svg>;
     case "info":
       return <svg {...props}><circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><circle cx="12" cy="7.5" r=".6" fill="currentColor" stroke="none"/></svg>;
+    case "external":
+      return <svg {...props}><path d="M14 4h6v6"/><path d="M10 14 20 4"/><path d="M18 13v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>;
     default:
       return null;
   }
@@ -185,6 +187,9 @@ function App() {
   const [deleteReason, setDeleteReason] = useState("");
   const [openInfoId, setOpenInfoId] = useState(null);
   const [copiedDocId, setCopiedDocId] = useState(null);
+  const [wazuhUrl, setWazuhUrl] = useState("");
+  const [wazuhNote, setWazuhNote] = useState("");
+  const [wazuhSaved, setWazuhSaved] = useState("");
   const scene = useRef(null), canvas = useRef(null), labels = useRef(null);
   const frame = useRef({castles:[], cases:[]});
   const detailRequest = useRef(0), listRequest = useRef(0), queueRequest = useRef(0);
@@ -372,7 +377,8 @@ function App() {
     setEvents(ev.status==="fulfilled"?ev.value:[]);
   }
   async function team() {
-    setView("team"); setInvite(null); setCopied(false); setActivityFilter("all"); setShowAllActivity(false); setError("");
+    setView("team"); setInvite(null); setCopied(false); setActivityFilter("all"); setShowAllActivity(false);
+    setWazuhUrl(snapshot.wazuh?.url || ""); setWazuhNote(snapshot.wazuh?.note || ""); setWazuhSaved(""); setError("");
     if (copyTimer.current) clearTimeout(copyTimer.current);
     const [a] = await Promise.allSettled([api("/agents"), loadTeam()]);
     setAgents(a.status==="fulfilled"?a.value:[]);
@@ -392,6 +398,17 @@ function App() {
       await refresh();
     }
     catch(e){setError(e.message);}
+  }
+  async function saveWazuhLink(url, note) {
+    setBusy(true); setError(""); setWazuhSaved("");
+    try {
+      const res = await api("/wazuh-link", {url, note});
+      setWazuhUrl(res.url || "");
+      setWazuhNote(res.note || "");
+      setWazuhSaved(res.url ? "Saved." : "Link cleared.");
+      await Promise.all([refresh(), loadTeam()]);
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
   }
   async function copyInvite(url) {
     const ok = await writeClipboard(url);
@@ -534,6 +551,7 @@ function App() {
     </button>)}</div>
     <header className="hud"><div className="brand"><span className="brand-mark"><Icon name="brand" size={18}/></span> Vigilance <small>Fortress</small></div>
       {session&&<><span className={"connection "+status} role="status"><i/>{({connected:"Wazuh connected",unavailable:"Wazuh unavailable",no_endpoints:"Select endpoints",waiting:"Waiting for Wazuh"})[status]||"Wazuh pending"}</span>
+      {snapshot.wazuh?.url?<a className="wazuh-link" href={snapshot.wazuh.url} target="_blank" rel="noopener noreferrer" title={snapshot.wazuh.note||"Open Wazuh Dashboard"}>Wazuh <Icon name="external" size={13}/></a>:session.role==="admin"&&<button type="button" className="wazuh-link-btn" onClick={team}>+ Wazuh link</button>}
       <nav aria-label="Fortress controls">
         <button onClick={()=>showList("review")}>Review queue <b className="mono">{reviews.length}</b></button>
         <button onClick={()=>showList("active")}>Cases <b className="mono">{snapshot.cases.length}</b></button>
@@ -678,7 +696,7 @@ function App() {
               </div>
             </details>)}
           </section>}
-          {selected.evidence.map(e=>{const info=ruleInfo(e.rule);return <article id={"evidence-"+e.id} key={e.id} className={"card "+(evidenceId===e.id?"highlight":"")}><h3>{e.kind} · <span className="mono">{shortId(e.id)}</span></h3><p className="meta-line"><span className="mono">{clock(e.at)}</span> · <button type="button" className="rule-link" onClick={()=>openRuleGuide(e.rule)} title="What does this rule mean?">Rule <span className="mono">{e.rule}</span> · {info.title}</button> · <span className="mono">L{e.level}</span></p><div className="evidence-ref-row"><small className="mono evidence-path">{e.index} / {e.document}</small><button type="button" className={"info-btn"+(openInfoId===e.id?" open":"")} aria-label="What is this Wazuh reference?" aria-expanded={openInfoId===e.id} title="What is this Wazuh reference?" onClick={()=>setOpenInfoId(openInfoId===e.id?null:e.id)}><Icon name="info" size={14}/></button></div>{openInfoId===e.id&&<div className="info-inline" role="note"><strong>Wazuh source reference (index / _id)</strong><p>Daily Wazuh index and unique document <span className="mono">_id</span>. Search this ID in Wazuh Dashboard to inspect the original raw alert.</p><button type="button" className="info-copy" onClick={()=>copyDocId(e.id,e.document)}>{copiedDocId===e.id?"Copied _id":"Copy _id"}</button></div>}</article>;})}</>}
+          {selected.evidence.map(e=>{const info=ruleInfo(e.rule);return <article id={"evidence-"+e.id} key={e.id} className={"card "+(evidenceId===e.id?"highlight":"")}><h3>{e.kind} · <span className="mono">{shortId(e.id)}</span></h3><p className="meta-line"><span className="mono">{clock(e.at)}</span> · <button type="button" className="rule-link" onClick={()=>openRuleGuide(e.rule)} title="What does this rule mean?">Rule <span className="mono">{e.rule}</span> · {info.title}</button> · <span className="mono">L{e.level}</span></p><div className="evidence-ref-row"><small className="mono evidence-path">{e.index} / {e.document}</small><button type="button" className={"info-btn"+(openInfoId===e.id?" open":"")} aria-label="What is this Wazuh reference?" aria-expanded={openInfoId===e.id} title="What is this Wazuh reference?" onClick={()=>setOpenInfoId(openInfoId===e.id?null:e.id)}><Icon name="info" size={14}/></button></div>{openInfoId===e.id&&<div className="info-inline" role="note"><strong>Wazuh source reference (index / _id)</strong><p>Daily Wazuh index and unique document <span className="mono">_id</span>. Search this ID in Wazuh Dashboard to inspect the original raw alert.</p>{snapshot.wazuh?.note&&<p className="meta-line">{snapshot.wazuh.note}</p>}<div className="info-actions"><button type="button" className="info-copy" onClick={()=>copyDocId(e.id,e.document)}>{copiedDocId===e.id?"Copied _id":"Copy _id"}</button>{snapshot.wazuh?.url&&<a className="info-copy" href={snapshot.wazuh.url} target="_blank" rel="noopener noreferrer">Open Wazuh <Icon name="external" size={12}/></a>}</div></div>}</article>;})}</>}
         {tab==="Timeline"&&<>{selected.activity.map((a,i)=><article className="card" key={i}><h3>{a.action}</h3><p className="meta-line">{a.actor} · <span className="mono">{clock(a.at)}</span></p>{a.detail.reason&&<p>{a.detail.reason}</p>}{a.detail.revision&&<p>{a.detail.revision.summary}</p>}</article>)}
           {selected.status!=="Resolved"&&<form onSubmit={e=>{e.preventDefault();perform("comment",{reason});}}><label>Comment<textarea value={reason} maxLength={1200} onChange={e=>setReason(e.target.value)} required/></label><button disabled={busy||!reason.trim()}>Add comment</button></form>}</>}
       </div>
@@ -801,6 +819,16 @@ function App() {
             </div>;
           })}
         </div>
+      </section>
+      <section className="setup-section">
+        <h2>Wazuh Dashboard</h2>
+        <p className="muted">Shortcut button beside Wazuh status for signed-in members.</p>
+        <form onSubmit={e=>{e.preventDefault();saveWazuhLink(wazuhUrl,wazuhNote);}}>
+          <label>Dashboard URL<input type="url" maxLength={255} placeholder="https://100.x.x.x/" value={wazuhUrl} onChange={e=>setWazuhUrl(e.target.value)}/></label>
+          <label>Access note (optional)<input type="text" maxLength={280} placeholder="Requires Tailscale · Accept lab TLS cert" value={wazuhNote} onChange={e=>setWazuhNote(e.target.value)}/></label>
+          <p className="hint">Do not store passwords or credentials here — use your browser password manager.</p>
+          <div className="actions"><button className="primary" disabled={busy}>Save link</button>{snapshot.wazuh?.url&&<button type="button" disabled={busy} onClick={()=>saveWazuhLink("","")}>Clear</button>}{wazuhSaved&&<span className="meta-line">{wazuhSaved}</span>}</div>
+        </form>
       </section>
       <section className="setup-section">
         <h2>Demo fixtures</h2>
