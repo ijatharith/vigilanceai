@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import ssl
+import time
 from datetime import datetime, timedelta
 
 import httpx
@@ -40,13 +41,14 @@ def search_body(rules, endpoints, start, end, limit=100):
                                          {"range": {"timestamp": {"gte": start, "lte": end}}}]}}}
 
 
-async def poll(sessions):
+async def poll(sessions, coordinator=None):
     with sessions() as db:
         mon = db.get(Monitor, 1)
         start = mon.cursor or (datetime.fromisoformat(now()) - timedelta(minutes=15)).isoformat(timespec="milliseconds")
         epoch = mon.epoch
         ids = list(db.scalars(select(Endpoint.id).where(Endpoint.active, ~Endpoint.synthetic)))
     end = now()
+    touched = set()
     if ids:
         query_start = (datetime.fromisoformat(start) - timedelta(minutes=2)).isoformat(timespec="milliseconds")
         body = search_body(TRIGGERS, ids, query_start, end)
@@ -69,7 +71,9 @@ async def poll(sessions):
                         if mon.epoch != epoch:
                             return
                         for hit in hits:
-                            ingest(db, hit)
+                            case = ingest(db, hit)
+                            if case is not None:
+                                touched.add(case.id)
                     response = await conn.post(base() + "/_search/scroll", json={"scroll": "1m", "scroll_id": scroll})
             finally:
                 if scroll:
@@ -83,12 +87,24 @@ async def poll(sessions):
             mon.checked, mon.status = end, "connected" if ids else "no_endpoints"
             if ids:
                 mon.cursor = end
+    if coordinator is not None:
+        for case_id in touched:
+            coordinator.schedule(case_id, reset_backoff=True)
+        with sessions() as db:
+            unchecked = list(db.scalars(select(Case.id).where(
+                Case.coverage == "not_checked",
+                ~Case.synthetic,
+                Case.status.not_in(("Approved", "Resolved")),
+            ).order_by(Case.last.desc(), Case.id).limit(20)))
+        for case_id in unchecked:
+            if case_id not in touched:
+                coordinator.schedule(case_id, reset_backoff=False)
 
 
-async def watch(sessions):
+async def watch(sessions, coordinator=None):
     while True:
         try:
-            await poll(sessions)
+            await poll(sessions, coordinator=coordinator)
         except (httpx.HTTPError, ValueError, KeyError, SQLAlchemyError) as error:
             log.warning("Wazuh poll failed (%s)", type(error).__name__)
             try:
@@ -127,18 +143,110 @@ async def context_for(case):
         return [], "unavailable"
 
 
-async def refresh(sessions, case_id, version):
+async def _refresh_outcome(sessions, case_id, version, background=False):
     with sessions() as db:
         case = db.get(Case, case_id)
+        if case is None:
+            return "stale"
+        if background and (case.synthetic or case.status in ("Approved", "Resolved")):
+            return "skipped"
+        attempt_at = now()
         events, coverage = await context_for(case)
     with sessions.begin() as db:
         case = db.get(Case, case_id, with_for_update=True, populate_existing=True)
+        if case is None:
+            return "stale"
+        if background and case.status in ("Approved", "Resolved"):
+            return "skipped"
         if case.version != version:
-            return False
+            return "stale"
+        case.context_attempted = attempt_at
+        if coverage in ("indexed_window", "partial", "fixture"):
+            case.context_checked = attempt_at
+        if coverage == "unavailable":
+            if case.coverage == "not_checked":
+                case.coverage = "unavailable"
+            return "unavailable"
         added = sum(attach(db, case, event) for event in events)
-        if added or coverage != case.coverage:
+        new_linked = linked_access(evidence_for(db, case_id))
+        if added or new_linked != case.linked_success or coverage != case.coverage:
             case.version += 1
             case.evidence_version += 1
             case.coverage = coverage
-            case.linked_success = linked_access(evidence_for(db, case_id))
+            case.linked_success = new_linked
+        return "ok"
+
+
+async def refresh(sessions, case_id, version, background=False):
+    return (await _refresh_outcome(sessions, case_id, version, background=background)) != "stale"
+
+
+class ContextCoordinator:
+    """Coalesced, bounded, offline-only background context refresh scheduler."""
+
+    def __init__(self, sessions, max_concurrent=2, cooldown_s=15.0, max_retries=3):
+        self.sessions = sessions
+        self.max_concurrent = max_concurrent
+        self.cooldown_s = cooldown_s
+        self.max_retries = max_retries
+        self._sem = asyncio.Semaphore(max_concurrent)
+        self._pending = set()
+        self._tasks = set()
+        self._state = {}
+
+    def is_pending(self, case_id):
+        return case_id in self._pending
+
+    def schedule(self, case_id, reset_backoff=False):
+        if case_id in self._pending:
+            return False
+        info = self._state.get(case_id)
+        if reset_backoff:
+            self._state[case_id] = {"failures": 0, "next_at": 0.0}
+        elif info:
+            if info["failures"] >= self.max_retries:
+                return False
+            if time.monotonic() < info["next_at"]:
+                return False
+        self._pending.add(case_id)
+        task = asyncio.create_task(self._run(case_id))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
         return True
+
+    async def _run(self, case_id):
+        try:
+            async with self._sem:
+                with self.sessions() as db:
+                    case = db.get(Case, case_id)
+                    if not case or case.synthetic or case.status in ("Approved", "Resolved"):
+                        return
+                    version = case.version
+                outcome = await _refresh_outcome(self.sessions, case_id, version, background=True)
+                if outcome in ("unavailable", "stale"):
+                    prev = self._state.get(case_id, {"failures": 0})
+                    failures = prev["failures"] + 1
+                    delay = min(120.0, self.cooldown_s * (2 ** min(failures, 3)))
+                    self._state[case_id] = {"failures": failures, "next_at": time.monotonic() + delay}
+                else:
+                    self._state.pop(case_id, None)
+        except (httpx.HTTPError, ValueError, KeyError, SQLAlchemyError) as error:
+            log.warning("Background context refresh failed (%s)", type(error).__name__)
+            prev = self._state.get(case_id, {"failures": 0})
+            failures = prev["failures"] + 1
+            delay = min(120.0, self.cooldown_s * (2 ** min(failures, 3)))
+            self._state[case_id] = {"failures": failures, "next_at": time.monotonic() + delay}
+        finally:
+            self._pending.discard(case_id)
+
+    async def wait_idle(self):
+        while self._tasks:
+            pending = list(self._tasks)
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    async def shutdown(self):
+        pending = list(self._tasks)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        self._pending.clear()

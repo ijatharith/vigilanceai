@@ -7,14 +7,25 @@ import httpx
 
 VERSION = "1.0.0"
 MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+DISPOSITIONS = {
+    "suspected_attempt": "Suspected attack attempt",
+    "possible_compromise": "Possible compromise — escalate",
+    "benign_activity": "Authorised / benign activity",
+    "false_positive": "False positive",
+    "insufficient_evidence": "Insufficient evidence",
+}
 
 
 def draft_for(case, evidence):
     failures = [e for e in evidence if e.kind == "failure"]
     first = failures[0] if failures else None
     success = next((e for e in evidence if first and e.kind == "success" and e.at > first.at), None)
-    trigger = next(e for e in evidence if e.kind == "detection")
-    observations = [{"text": "Wazuh correlated SSH brute-force activity.", "citations": [trigger.id]}]
+    trigger = next((e for e in evidence if e.kind == "detection"), None)
+    anchor = [trigger.id] if trigger else ([evidence[0].id] if evidence else [])
+    observations = [{
+        "text": "Wazuh correlated SSH brute-force activity." if trigger else "Wazuh detection record is unavailable for this case.",
+        "citations": anchor,
+    }]
     if failures:
         observations.append({"text": f"{len(failures)} distinct failure records were found for the scoped identity.",
                              "citations": [e.id for e in failures[:4]]})
@@ -27,11 +38,11 @@ def draft_for(case, evidence):
     elif failures:
         assessment = "Suspected SSH brute force"
         recommendation = {"text": "Check whether the attempts are ongoing and whether the source has a known explanation.",
-                          "citations": [trigger.id, first.id]}
+                          "citations": ([trigger.id] if trigger else []) + [first.id]}
     else:
         assessment = "Insufficient context"
         recommendation = {"text": "Obtain the matching SSH authentication records before assessing session outcome.",
-                          "citations": [trigger.id]}
+                          "citations": anchor}
     limits = ["Post-login activity was not checked.", "No matching success was verified." if not success else "The successful session could be legitimate."]
     if case.coverage in {"partial", "unavailable", "identity_missing", "not_checked"}:
         limits.append("Authentication evidence coverage is incomplete.")

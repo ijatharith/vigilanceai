@@ -9,11 +9,11 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import and_, case as sql_case, delete, func, or_, select
 
 from app.integrations.wazuh import wazuh
 from app.siege import collect, playbook
-from app.siege.store import Activity, Base, Case, Endpoint, Evidence, Member, Monitor, Token, case_view, connect, digest, evidence_for, now, uid
+from app.siege.store import Activity, Base, Case, Endpoint, Evidence, Member, Monitor, Token, case_view, connect, digest, ensure_schema, evidence_for, now, uid
 
 COOKIE = "vigil_siege"
 PREFIX = "/api/siege"
@@ -41,6 +41,9 @@ class Change(BaseModel):
     observations: list[str] | None = Field(default=None, max_length=8)
     recommendations: list[str] | None = Field(default=None, max_length=5)
     limitations: list[str] | None = Field(default=None, max_length=5)
+    disposition: str | None = Field(default=None, max_length=40)
+    disposition_reason: str | None = Field(default=None, max_length=1200)
+    handoff_note: str | None = Field(default=None, max_length=1200)
 
 
 class EndpointChoice(BaseModel):
@@ -54,11 +57,13 @@ class Fixture(BaseModel):
 
 def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
     engine, sessions = connect(url)
+    coordinator = collect.ContextCoordinator(sessions)
     jobs = set()
 
     @asynccontextmanager
     async def lifespan(_):
         Base.metadata.create_all(engine)
+        ensure_schema(engine)
         with sessions.begin() as db:
             if db.get(Monitor, 1) is None:
                 db.add(Monitor(id=1))
@@ -66,7 +71,7 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
                 case.job, case.job_expires = None, None
                 case.version += 1
                 db.add(Activity(case_id=case.id, actor="System", action="Draft interrupted"))
-        task = asyncio.create_task(collect.watch(sessions)) if live else None
+        task = asyncio.create_task(collect.watch(sessions, coordinator)) if live else None
         try:
             yield
         finally:
@@ -74,6 +79,7 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
                 task.cancel()
                 with suppress(asyncio.CancelledError):
                     await task
+            await coordinator.shutdown()
             pending = list(jobs)
             for job in pending:
                 job.cancel()
@@ -81,6 +87,7 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
             engine.dispose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.context_coordinator = coordinator
 
     @app.middleware("http")
     async def browser_boundary(request, call_next):
@@ -222,13 +229,46 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
         return {"ok": True}
 
     @app.get(PREFIX + "/cases")
-    def cases(request: Request, history: bool = False, offset: int = 0):
+    def cases(
+        request: Request,
+        history: bool = False,
+        offset: int = 0,
+        limit: int = 100,
+        priority: Literal["Critical", "High"] | None = None,
+        status: str | None = None,
+        endpoint: str | None = None,
+        ownership: Literal["assigned", "unassigned", "mine"] | None = None,
+        sort: Literal["recent", "priority"] = "recent",
+    ):
         with sessions() as db:
-            current(db, request)
-            condition = Case.status == "Resolved" if history else Case.status != "Resolved"
-            records = list(db.scalars(select(Case).where(condition).order_by(Case.last.desc(), Case.id).offset(max(0, offset)).limit(101)))
-            return {"cases": [case_view(db, c) for c in records[:100]],
-                    "next_offset": max(0, offset) + 100 if len(records) > 100 else None,
+            member = current(db, request)
+            safe_offset = max(0, offset)
+            safe_limit = min(max(1, limit), 100)
+            conditions = [Case.status == "Resolved" if history else Case.status != "Resolved"]
+            if status:
+                conditions.append(Case.status == status)
+            if endpoint:
+                conditions.append(Case.endpoint == endpoint)
+            if ownership == "assigned":
+                conditions.append(Case.owner.is_not(None))
+            elif ownership == "unassigned":
+                conditions.append(Case.owner.is_(None))
+            elif ownership == "mine":
+                conditions.append(Case.owner == member.id)
+            if priority == "Critical":
+                conditions.append(or_(Case.linked_success.is_(True), Case.level >= 13))
+            elif priority == "High":
+                conditions.append(and_(Case.linked_success.is_(False), Case.level < 13))
+            ordering = [Case.last.desc(), Case.id]
+            if sort == "priority":
+                rank = sql_case((or_(Case.linked_success.is_(True), Case.level >= 13), 1), else_=0)
+                ordering.insert(0, rank.desc())
+            total = db.scalar(select(func.count(Case.id)).where(*conditions)) or 0
+            records = list(db.scalars(select(Case).where(*conditions).order_by(*ordering).offset(safe_offset).limit(safe_limit)))
+            return {"cases": [case_view(db, c, checking=coordinator.is_pending(c.id)) for c in records],
+                    "total": total,
+                    "offset": safe_offset,
+                    "next_offset": safe_offset + safe_limit if safe_offset + safe_limit < total else None,
                     "endpoints": [{"id": e.id, "name": e.name, "synthetic": e.synthetic}
                                   for e in db.scalars(select(Endpoint).where(Endpoint.active).order_by(Endpoint.id))]}
 
@@ -239,7 +279,7 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
             case = db.get(Case, case_id)
             if not case:
                 raise HTTPException(404, "Case not found.")
-            return case_view(db, case, detail=True)
+            return case_view(db, case, detail=True, checking=coordinator.is_pending(case.id))
 
     def locked(db, case_id, version):
         case = db.get(Case, case_id, with_for_update=True)
@@ -249,8 +289,22 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
             raise HTTPException(409, "This case changed. Reload it and try again.")
         return case
 
+    def merge_disposition(draft, data):
+        updated = {**draft}
+        if data.disposition is not None:
+            cleaned = data.disposition.strip()
+            if cleaned and cleaned not in playbook.DISPOSITIONS:
+                raise HTTPException(422, "Select a valid investigation disposition.")
+            updated["disposition"] = cleaned or None
+            updated["disposition_label"] = playbook.DISPOSITIONS.get(cleaned) if cleaned else None
+        if data.disposition_reason is not None:
+            updated["disposition_reason"] = data.disposition_reason.strip()
+        if data.handoff_note is not None:
+            updated["handoff_note"] = data.handoff_note.strip()
+        return updated
+
     def edit_draft(draft, data):
-        edited = {**draft, "summary": data.summary.strip()}
+        edited = {**merge_disposition(draft, data), "summary": data.summary.strip()}
         for field in ("observations", "recommendations", "limitations"):
             supplied = getattr(data, field)
             if supplied is None:
@@ -278,6 +332,10 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
             with sessions.begin() as db:
                 case = db.get(Case, case_id, with_for_update=True)
                 if case.job == job and case.version == version:
+                    if case.draft:
+                        for field in ("disposition", "disposition_label", "disposition_reason", "handoff_note"):
+                            if case.draft.get(field) is not None:
+                                draft[field] = case.draft[field]
                     case.draft = draft
                     case.status = "In Investigation"
                     case.version += 1
@@ -339,7 +397,21 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
                 else:
                     if case.draft["evidence_version"] != case.evidence_version:
                         raise HTTPException(409, "Evidence changed. Generate an updated draft first.")
-                    case.submitted = {**case.draft, "author_id": member.id, "at": now()}
+                    candidate = merge_disposition(case.draft, data)
+                    disposition = candidate.get("disposition")
+                    if not disposition or disposition not in playbook.DISPOSITIONS:
+                        raise HTTPException(422, "Select a valid investigation disposition before submitting.")
+                    disposition_reason = (candidate.get("disposition_reason") or "").strip()
+                    if not disposition_reason:
+                        raise HTTPException(422, "Enter a justification for the selected disposition.")
+                    handoff_note = (candidate.get("handoff_note") or "").strip()
+                    if disposition == "possible_compromise" and not handoff_note:
+                        raise HTTPException(422, "Add an escalation hand-off note for a possible compromise disposition.")
+                    candidate["disposition_label"] = playbook.DISPOSITIONS[disposition]
+                    candidate["disposition_reason"] = disposition_reason
+                    candidate["handoff_note"] = handoff_note
+                    case.draft = candidate
+                    case.submitted = {**candidate, "author_id": member.id, "at": now()}
                     case.status = "Awaiting Review"
             elif action in ("review", "resolve"):
                 author = case.submitted.get("author_id") if case.submitted else None
@@ -364,9 +436,11 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
             case.version += 1
             db.add(Activity(case_id=case.id, actor=member.name, action=action,
                             detail={"reason": data.reason.strip(), "decision": data.decision,
-                                    **({"revision": case.submitted} if action == "submit" else {})}))
+                                    **({"disposition": case.submitted["disposition"],
+                                        "disposition_label": case.submitted["disposition_label"],
+                                        "revision": case.submitted} if action == "submit" else {})}))
             db.flush()
-            return case_view(db, case, detail=True)
+            return case_view(db, case, detail=True, checking=coordinator.is_pending(case.id))
 
     @app.post(PREFIX + "/demo")
     def fixture(data: Fixture, request: Request):
@@ -390,7 +464,8 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
             first, last = expires(minutes=-4), now()
             success = data.scenario == "possible_access"
             case = Case(id=case_id, endpoint=endpoint_id, ip="192.0.2.10", account="demo-operator", first=first,
-                        last=last, level=10, synthetic=True, coverage="fixture", linked_success=success)
+                        last=last, level=10, synthetic=True, coverage="fixture",
+                        context_checked=last, context_attempted=last, linked_success=success)
             db.add(case)
             db.flush()
             kinds = [("failure", "5716", 5)] * 12 + [("detection", "5763", 10)]
@@ -401,7 +476,7 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
                                 at=expires(minutes=-4, seconds=i * 12), kind=kind, rule=rule, level=level))
             db.add(Activity(case_id=case_id, actor="Demo", action="Synthetic case created"))
             db.flush()
-            return case_view(db, case, detail=True)
+            return case_view(db, case, detail=True, checking=coordinator.is_pending(case.id))
 
     @app.post(PREFIX + "/demo/{case_id}/delete")
     def delete_demo(case_id: str, request: Request):

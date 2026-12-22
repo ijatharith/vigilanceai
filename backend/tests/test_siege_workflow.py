@@ -36,21 +36,32 @@ def test_two_person_case_workflow():
         notes = [item["text"] for item in case["draft"]["observations"]]
         notes[0] = "Analyst verified the original alert."
         saved = admin.post(path + "/save", json={"version": case["version"], "summary": "Updated summary",
-                                                  "observations": notes})
+                                                  "observations": notes,
+                                                  "disposition": "possible_compromise",
+                                                  "disposition_reason": "Failure sequence followed by successful SSH login.",
+                                                  "handoff_note": "Escalate to ops owner to verify session."})
         assert saved.status_code == 200
         case = saved.json()
         assert case["draft"]["observations"][0] == {"text": notes[0], "citations": original_citations}
+        assert case["disposition"] == "possible_compromise"
+        assert case["disposition_label"] == "Possible compromise — escalate"
         assert admin.post(path + "/save", json={"version": case["version"], "summary": "Bad edit",
                                                "observations": []}).status_code == 422
         submitted = admin.post(path + "/submit", json={"version": case["version"]})
         assert submitted.status_code == 200
-        assert reviewer.get(path).json()["submitted"]["summary"] == "Updated summary"
+        rev_view = reviewer.get(path).json()
+        assert rev_view["submitted"]["summary"] == "Updated summary"
+        assert rev_view["disposition"] == "possible_compromise"
+        assert rev_view["handoff_note"] == "Escalate to ops owner to verify session."
         review = {"version": submitted.json()["version"], "decision": "approve", "reason": "Checked cited evidence"}
         assert admin.post(path + "/review", json=review).status_code == 403
         approved = reviewer.post(path + "/review", json=review)
         assert approved.status_code == 200
         assert reviewer.post(path + "/resolve", json={"version": approved.json()["version"], "reason": "Review complete"}).status_code == 200
-        assert reviewer.get(path).json()["status"] == "Resolved"
+        resolved = reviewer.get(path).json()
+        assert resolved["status"] == "Resolved"
+        assert resolved["disposition_label"] == "Possible compromise — escalate"
+        assert resolved["reviewer"] == "Reviewer"
         reviewer_id = reviewer.get("/api/siege/me").json()["id"]
         assert admin.post(f"/api/siege/team/{reviewer_id}/revoke").status_code == 200
         assert reviewer.get("/api/siege/me").status_code == 401
@@ -155,7 +166,9 @@ def test_admin_can_invite_second_admin_and_cross_review():
             if case["draft"]:
                 break
             time.sleep(0.05)
-        submitted = admin2.post(path + "/submit", json={"version": case["version"]})
+        submitted = admin2.post(path + "/submit", json={"version": case["version"],
+                                                       "disposition": "suspected_attempt",
+                                                       "disposition_reason": "Failed attempts observed without matching success."})
         assert submitted.status_code == 200
 
         review = {"version": submitted.json()["version"], "decision": "approve", "reason": "Verified by peer admin"}
@@ -163,3 +176,385 @@ def test_admin_can_invite_second_admin_and_cross_review():
         approved = admin1.post(path + "/review", json=review)
         assert approved.status_code == 200
         assert admin1.post(path + "/resolve", json={"version": approved.json()["version"], "reason": "Closed"}).status_code == 200
+
+
+def test_ensure_schema_adds_missing_context_columns_idempotently():
+    from sqlalchemy import inspect, text
+    from app.siege.store import connect, ensure_schema
+
+    engine, _ = connect("sqlite+pysqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE siege_cases (id VARCHAR(32) PRIMARY KEY, endpoint VARCHAR(32), ip VARCHAR(45), "
+            "account VARCHAR(128), first VARCHAR(32), last VARCHAR(32), level INTEGER, status VARCHAR(32))"
+        ))
+        conn.execute(text(
+            "INSERT INTO siege_cases (id, endpoint, ip, account, first, last, level, status) "
+            "VALUES ('legacy1', '006', '192.0.2.1', 'ops', '2026-12-01T00:00:00+00:00', '2026-12-01T00:05:00+00:00', 10, 'Resolved')"
+        ))
+    ensure_schema(engine)
+    ensure_schema(engine)
+    cols = {c["name"] for c in inspect(engine).get_columns("siege_cases")}
+    assert "context_checked" in cols
+    assert "context_attempted" in cols
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT id, context_checked, context_attempted FROM siege_cases")).one()
+    assert row == ("legacy1", None, None)
+
+
+def test_automatic_context_preliminary_assessment_and_deduplication(monkeypatch):
+    import asyncio
+    from sqlalchemy import select
+    from app.siege import collect, playbook
+    from app.siege.store import Base, Case, Endpoint, Monitor, case_view, connect, evidence_for, ingest
+
+    engine, sessions = connect("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    def make_hit(doc, rule, level, minute, second="00"):
+        return {"_index": "wazuh-alerts-4.x-fixture", "_id": doc, "_source": {
+            "timestamp": f"2026-12-22T10:{minute}:{second}Z", "agent": {"id": "006"},
+            "rule": {"id": rule, "level": level, "groups": ["sshd"]},
+            "decoder": {"name": "sshd"}, "data": {"srcip": "192.0.2.44", "dstuser": "demo-user"},
+        }}
+
+    with sessions.begin() as db:
+        db.add(Monitor(id=1))
+        db.add(Endpoint(id="006", name="lab-linux"))
+        case = ingest(db, make_hit("det-1", "5763", 10, "05"))
+        case_id = case.id
+
+    async def fake_context(_case):
+        hits = [make_hit("fail-1", "5716", 5, "03"), make_hit("ok-1", "5715", 3, "06")]
+        events = [collect.normalize(h) for h in hits]
+        return events, "indexed_window"
+
+    def forbid_cloud(*_args, **_kwargs):
+        raise AssertionError("Background context retrieval must never call cloud AI.")
+
+    monkeypatch.setattr(collect, "context_for", fake_context)
+    monkeypatch.setattr(playbook, "enhance", forbid_cloud)
+
+    async def run():
+        coord = collect.ContextCoordinator(sessions, max_concurrent=2, cooldown_s=0.01, max_retries=3)
+        assert coord.schedule(case_id) is True
+        assert coord.schedule(case_id) is False  # coalesced while pending
+        await coord.wait_idle()
+        with sessions() as db:
+            c = db.get(Case, case_id)
+            view = case_view(db, c, detail=True, checking=coord.is_pending(case_id))
+            assert view["owner"] is None
+            assert view["status"] == "New"
+            assert view["draft"] is None
+            assert view["wazuh_severity"] == "High"
+            assert view["priority"] == "Critical"
+            assert "success" in view["priority_reason"].lower()
+            assert view["preliminary"]["assessment"] == "Possible successful access"
+            assert view["coverage"] == "indexed_window"
+            assert view["context_checked"] is not None
+            assert view["failures"] == 1 and view["successes"] == 1 and view["detections"] == 1
+            v_before, ev_before = c.version, c.evidence_version
+        # Repeat refresh with identical events must not duplicate or bump versions
+        assert await collect.refresh(sessions, case_id, v_before, background=True) is True
+        with sessions() as db:
+            c = db.get(Case, case_id)
+            assert c.version == v_before
+            assert c.evidence_version == ev_before
+            assert len(evidence_for(db, case_id)) == 3
+            assert len(db.scalars(select(Case)).all()) == 1
+
+    asyncio.run(run())
+
+
+def test_context_states_backoff_stale_discard_and_resolved_protection(monkeypatch):
+    import asyncio
+    from app.siege import collect
+    from app.siege.store import Base, Case, Endpoint, Monitor, connect
+
+    engine, sessions = connect("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    with sessions.begin() as db:
+        db.add(Monitor(id=1))
+        db.add(Endpoint(id="006", name="lab-linux"))
+        db.add(Case(id="c-missing", endpoint="006", ip=None, account=None,
+                    first="2026-12-22T10:00:00.000+00:00", last="2026-12-22T10:01:00.000+00:00", level=10))
+        db.add(Case(id="c-unavail", endpoint="006", ip="192.0.2.50", account="ops",
+                    first="2026-12-22T10:00:00.000+00:00", last="2026-12-22T10:01:00.000+00:00", level=10,
+                    coverage="indexed_window", context_checked="2026-12-22T10:01:00.000+00:00"))
+        db.add(Case(id="c-resolved", endpoint="006", ip="192.0.2.51", account="ops",
+                    first="2026-12-22T10:00:00.000+00:00", last="2026-12-22T10:01:00.000+00:00", level=10,
+                    status="Resolved", coverage="not_checked"))
+        db.add(Case(id="c-partial", endpoint="006", ip="192.0.2.52", account="ops",
+                    first="2026-12-22T10:00:00.000+00:00", last="2026-12-22T10:01:00.000+00:00", level=10))
+
+    async def run():
+        # Missing identity updates attempted only, not context_checked
+        assert await collect.refresh(sessions, "c-missing", 1, background=True) is True
+        with sessions() as db:
+            c = db.get(Case, "c-missing")
+            assert c.coverage == "identity_missing"
+            assert c.context_attempted is not None
+            assert c.context_checked is None
+
+        # Resolved case is skipped in background mode
+        assert await collect.refresh(sessions, "c-resolved", 1, background=True) is True
+        with sessions() as db:
+            assert db.get(Case, "c-resolved").coverage == "not_checked"
+
+        # Unavailable source does not bump evidence_version or wipe prior context_checked
+        calls = {"n": 0}
+        async def unavailable_ctx(_case):
+            calls["n"] += 1
+            return [], "unavailable"
+
+        monkeypatch.setattr(collect, "context_for", unavailable_ctx)
+        coord = collect.ContextCoordinator(sessions, max_concurrent=1, cooldown_s=60.0, max_retries=2)
+        assert coord.schedule("c-unavail") is True
+        await coord.wait_idle()
+        assert calls["n"] == 1
+        assert coord.schedule("c-unavail") is False  # cooled down
+        with sessions() as db:
+            c = db.get(Case, "c-unavail")
+            assert c.coverage == "indexed_window"
+            assert c.context_checked == "2026-12-22T10:01:00.000+00:00"
+            assert c.context_attempted is not None
+            assert c.version == 1 and c.evidence_version == 1
+
+        # Reset backoff allows retry; after max_retries stops retrying
+        assert coord.schedule("c-unavail", reset_backoff=True) is True
+        await coord.wait_idle()
+        coord._state["c-unavail"]["next_at"] = 0.0
+        assert coord.schedule("c-unavail") is True
+        await coord.wait_idle()
+        coord._state["c-unavail"]["next_at"] = 0.0
+        assert coord.schedule("c-unavail") is False  # reached max_retries=2
+
+        # Concurrent version change discards stale background result
+        async def partial_ctx(_case):
+            with sessions.begin() as db:
+                row = db.get(Case, "c-partial")
+                row.version += 1
+                row.draft = {"summary": "Analyst working edit", "evidence_version": 1}
+            return [], "partial"
+
+        monkeypatch.setattr(collect, "context_for", partial_ctx)
+        assert await collect.refresh(sessions, "c-partial", 1, background=True) is False
+        with sessions() as db:
+            c = db.get(Case, "c-partial")
+            assert c.draft["summary"] == "Analyst working edit"
+            assert c.coverage == "not_checked"
+
+    asyncio.run(run())
+
+
+def test_stale_draft_blocked_and_disposition_validation_and_legacy():
+    import time
+    from app.siege.api import create_app
+    from app.siege.store import Case, Endpoint, Evidence, connect
+
+    url = "sqlite+pysqlite:///file:siege_soc_rules?mode=memory&cache=shared&uri=true"
+    application = create_app(url, bootstrap_token="fixture-bootstrap-token-only", secure_cookies=False)
+    with TestClient(application) as admin, TestClient(application) as reviewer:
+        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Analyst"}).status_code == 200
+        tok = admin.post("/api/siege/invites", json={"role": "reviewer"}).json()["token"]
+        assert reviewer.post("/api/siege/join", json={"token": tok, "name": "Reviewer"}).status_code == 200
+
+        # Legacy resolved case without disposition
+        _, sessions = connect(url)
+        with sessions.begin() as db:
+            db.add(Endpoint(id="006", name="legacy-host", active=True, synthetic=False))
+            db.flush()
+            db.add(Case(id="legacy-case-00000000000000000001", endpoint="006", ip="192.0.2.99", account="old-user",
+                        first="2026-11-01T00:00:00.000+00:00", last="2026-11-01T00:05:00.000+00:00",
+                        level=10, status="Resolved", coverage="indexed_window",
+                        submitted={"playbook": "ssh-bruteforce", "playbook_version": "1.0.0", "source": "offline",
+                                   "assessment": "Suspected SSH brute force", "summary": "Legacy summary",
+                                   "observations": [], "recommendations": [], "limitations": [], "evidence_version": 1}))
+            db.add(Evidence(case_id="legacy-case-00000000000000000001", index="wazuh-alerts-4.x-legacy",
+                            document="legacy-doc-1", at="2026-11-01T00:01:00.000+00:00", kind="detection", rule="5763", level=10))
+        legacy = reviewer.get("/api/siege/cases/legacy-case-00000000000000000001").json()
+        assert legacy["disposition"] is None
+        assert legacy["disposition_label"] == "Not recorded (legacy case)"
+
+        # New case disposition validation + revision flow + freshness block
+        case = admin.post("/api/siege/demo", json={"scenario": "possible_access"}).json()
+        path = f"/api/siege/cases/{case['id']}"
+        claimed = admin.post(path + "/claim", json={"version": case["version"]}).json()
+        assert admin.post(path + "/investigate", json={"version": claimed["version"]}).status_code == 202
+        for _ in range(40):
+            case = admin.get(path).json()
+            if case["draft"]:
+                break
+            time.sleep(0.05)
+
+        assert admin.post(path + "/submit", json={"version": case["version"]}).status_code == 422
+        assert admin.post(path + "/submit", json={"version": case["version"], "disposition": "made_up",
+                                                  "disposition_reason": "bad"}).status_code == 422
+        assert admin.post(path + "/submit", json={"version": case["version"], "disposition": "suspected_attempt",
+                                                  "disposition_reason": "   "}).status_code == 422
+        assert admin.post(path + "/submit", json={"version": case["version"], "disposition": "possible_compromise",
+                                                  "disposition_reason": "Valid reason", "handoff_note": "  "}).status_code == 422
+
+        # Valid submission followed by revision request
+        submitted = admin.post(path + "/submit", json={"version": case["version"], "disposition": "suspected_attempt",
+                                                       "disposition_reason": "Initial assessment."})
+        assert submitted.status_code == 200
+        revised = reviewer.post(path + "/review", json={"version": submitted.json()["version"],
+                                                        "decision": "revise", "reason": "Account for the linked success."})
+        assert revised.status_code == 200
+        assert revised.json()["status"] == "Needs Revision"
+        # Prior review activity preserved
+        assert any(a["action"] == "review" for a in revised.json()["activity"])
+
+        # Simulate material new evidence arriving
+        with sessions.begin() as db:
+            row = db.get(Case, case["id"])
+            row.evidence_version += 1
+            row.version += 1
+        stale = admin.get(path).json()
+        assert stale["draft_stale"] is True
+        assert admin.post(path + "/submit", json={"version": stale["version"], "disposition": "possible_compromise",
+                                                  "disposition_reason": "Updated", "handoff_note": "Ticket-1"}).status_code == 409
+
+        # Resubmit with updated draft after regeneration; analyst-entered disposition carried forward
+        assert admin.post(path + "/investigate", json={"version": stale["version"]}).status_code == 202
+        for _ in range(40):
+            case = admin.get(path).json()
+            if case["draft"] and not case["draft_stale"] and not case["draft_pending"]:
+                break
+            time.sleep(0.05)
+        assert case["draft"]["disposition"] == "suspected_attempt"
+        final_sub = admin.post(path + "/submit", json={"version": case["version"], "disposition": "possible_compromise",
+                                                       "disposition_reason": "Linked login after failures.",
+                                                       "handoff_note": "Escalated to host owner."})
+        assert final_sub.status_code == 200
+        # Simulate new evidence arriving while Awaiting Review blocks approve
+        with sessions.begin() as db:
+            row = db.get(Case, case["id"])
+            row.evidence_version += 1
+            row.version += 1
+        stale_rev = reviewer.get(path).json()
+        assert stale_rev["draft_stale"] is True
+        assert reviewer.post(path + "/review", json={"version": stale_rev["version"], "decision": "approve",
+                                                     "reason": "Should fail"}).status_code == 409
+
+
+def test_case_queue_filters_sorts_and_paginates_on_backend():
+    from app.siege.api import create_app
+
+    application = create_app("sqlite+pysqlite:///:memory:",
+                             bootstrap_token="fixture-bootstrap-token-only", secure_cookies=False)
+    with TestClient(application) as admin:
+        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Admin"}).status_code == 200
+        c_high = admin.post("/api/siege/demo", json={"scenario": "failed_only"}).json()
+        c_crit = admin.post("/api/siege/demo", json={"scenario": "possible_access"}).json()
+        c_high2 = admin.post("/api/siege/demo", json={"scenario": "failed_only"}).json()
+        admin.post(f"/api/siege/cases/{c_high['id']}/claim", json={"version": c_high["version"]})
+
+        crit_only = admin.get("/api/siege/cases?priority=Critical").json()
+        assert crit_only["total"] == 1
+        assert [c["id"] for c in crit_only["cases"]] == [c_crit["id"]]
+
+        mine = admin.get("/api/siege/cases?ownership=mine").json()
+        assert mine["total"] == 1
+        assert [c["id"] for c in mine["cases"]] == [c_high["id"]]
+
+        unassigned = admin.get("/api/siege/cases?ownership=unassigned").json()
+        assert unassigned["total"] == 2
+
+        by_endpoint = admin.get(f"/api/siege/cases?endpoint={c_crit['endpoint']}").json()
+        assert by_endpoint["total"] == 1
+
+        by_prio = admin.get("/api/siege/cases?sort=priority").json()
+        assert by_prio["cases"][0]["id"] == c_crit["id"]
+
+        page1 = admin.get("/api/siege/cases?limit=2&offset=0&sort=priority").json()
+        assert page1["total"] == 3
+        assert len(page1["cases"]) == 2
+        assert page1["next_offset"] == 2
+        page2 = admin.get("/api/siege/cases?limit=2&offset=2&sort=priority").json()
+        assert len(page2["cases"]) == 1
+        assert page2["next_offset"] is None
+        assert {c["id"] for c in page1["cases"] + page2["cases"]} == {c_high["id"], c_crit["id"], c_high2["id"]}
+
+
+def test_draft_for_handles_missing_detection_record():
+    from types import SimpleNamespace
+    from app.siege.playbook import draft_for
+
+    case = SimpleNamespace(coverage="partial", evidence_version=1)
+    result = draft_for(case, [])
+    assert result["assessment"] == "Insufficient context"
+    assert result["observations"][0]["citations"] == []
+
+
+def test_poll_schedules_context_coordinator_without_cloud_ai(monkeypatch):
+    import asyncio
+    from app.siege import collect, playbook
+    from app.siege.store import Base, Case, Endpoint, Monitor, connect
+
+    engine, sessions = connect("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessions.begin() as db:
+        db.add(Monitor(id=1))
+        db.add(Endpoint(id="006", name="lab-linux", active=True, synthetic=False))
+
+    class FakeResponse:
+        def __init__(self, payload):
+            self._payload = payload
+        def raise_for_status(self):
+            return self
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self):
+            self.step = 0
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_):
+            return False
+        async def post(self, url, **_kwargs):
+            self.step += 1
+            if self.step == 1:
+                return FakeResponse({
+                    "_scroll_id": "s1",
+                    "timed_out": False,
+                    "_shards": {"failed": 0},
+                    "hits": {"hits": [{"_index": "wazuh-alerts-4.x-fixture", "_id": "det-p1", "_source": {
+                        "timestamp": "2026-12-22T11:00:00Z", "agent": {"id": "006"},
+                        "rule": {"id": "5763", "level": 10, "groups": ["sshd"]},
+                        "decoder": {"name": "sshd"}, "data": {"srcip": "192.0.2.88", "dstuser": "demo"},
+                    }}]},
+                })
+            return FakeResponse({"_scroll_id": "s1", "timed_out": False, "_shards": {"failed": 0}, "hits": {"hits": []}})
+        async def request(self, *_args, **_kwargs):
+            return FakeResponse({})
+
+    async def fake_context(_case):
+        return [collect.normalize({"_index": "wazuh-alerts-4.x-fixture", "_id": "fail-p1", "_source": {
+            "timestamp": "2026-12-22T10:59:00Z", "agent": {"id": "006"},
+            "rule": {"id": "5716", "level": 5, "groups": ["sshd"]},
+            "decoder": {"name": "sshd"}, "data": {"srcip": "192.0.2.88", "dstuser": "demo"},
+        }})], "indexed_window"
+
+    def forbid_cloud(*_args, **_kwargs):
+        raise AssertionError("poll must not call cloud AI")
+
+    monkeypatch.setattr(collect, "client", FakeClient)
+    monkeypatch.setattr(collect, "context_for", fake_context)
+    monkeypatch.setattr(playbook, "enhance", forbid_cloud)
+
+    async def run():
+        coord = collect.ContextCoordinator(sessions, max_concurrent=2, cooldown_s=0.01, max_retries=2)
+        await collect.poll(sessions, coordinator=coord)
+        await coord.wait_idle()
+        with sessions() as db:
+            cases = db.query(Case).all()
+            assert len(cases) == 1
+            assert cases[0].coverage == "indexed_window"
+            assert cases[0].context_checked is not None
+            assert cases[0].owner is None
+
+    asyncio.run(run())

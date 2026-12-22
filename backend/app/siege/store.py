@@ -5,7 +5,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, UniqueConstraint, create_engine, select
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, UniqueConstraint, create_engine, inspect, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -89,6 +89,8 @@ class Case(Base):
     draft: Mapped[dict | None] = mapped_column(JSON)
     submitted: Mapped[dict | None] = mapped_column(JSON)
     coverage: Mapped[str] = mapped_column(String(32), default="not_checked")
+    context_checked: Mapped[str | None] = mapped_column(String(32))
+    context_attempted: Mapped[str | None] = mapped_column(String(32))
     job: Mapped[str | None] = mapped_column(String(32))
     job_expires: Mapped[str | None] = mapped_column(String(32))
 
@@ -128,6 +130,18 @@ def connect(url):
     else:
         engine = create_engine(url, pool_pre_ping=True)
     return engine, sessionmaker(engine, expire_on_commit=False)
+
+
+def ensure_schema(engine):
+    """Idempotently add nullable columns introduced after the initial Siege schema."""
+    inspector = inspect(engine)
+    if "siege_cases" not in inspector.get_table_names():
+        return
+    existing = {col["name"] for col in inspector.get_columns("siege_cases")}
+    with engine.begin() as conn:
+        for column in ("context_checked", "context_attempted"):
+            if column not in existing:
+                conn.execute(text(f"ALTER TABLE siege_cases ADD COLUMN {column} VARCHAR(32)"))
 
 
 def normalize(hit):
@@ -207,20 +221,48 @@ def linked_access(records):
     return first_failure is not None and any(e.kind == "success" and e.at > first_failure.at for e in records)
 
 
-def case_view(db, case, detail=False):
+def case_view(db, case, detail=False, checking=False):
+    from app.siege.playbook import DISPOSITIONS, draft_for
+
     records = evidence_for(db, case.id)
     endpoint = db.get(Endpoint, case.endpoint)
     owner = db.get(Member, case.owner) if case.owner else None
     severity = "Critical" if case.level >= 13 else "High"
+    priority = "Critical" if case.linked_success else severity
+    if case.linked_success:
+        priority_reason = "Linked authentication success observed after prior failure"
+    elif case.level >= 13:
+        priority_reason = f"Original Wazuh rule level L{case.level} meets Critical threshold"
+    else:
+        priority_reason = f"Original Wazuh rule level L{case.level} ({severity}); no linked success verified"
+    active_draft = case.submitted if case.status in ("Awaiting Review", "Approved", "Resolved") else case.draft
+    draft_stale = bool(active_draft and active_draft.get("evidence_version") != case.evidence_version)
+    preliminary = draft_for(case, records)
+    disposition = active_draft.get("disposition") if active_draft else None
+    if disposition:
+        disposition_label = DISPOSITIONS.get(disposition, disposition)
+    elif case.submitted is not None or case.status in ("Awaiting Review", "Approved", "Resolved"):
+        disposition_label = "Not recorded (legacy case)"
+    else:
+        disposition_label = None
     result = dict(id=case.id, endpoint=case.endpoint, endpoint_name=endpoint.name, source_ip=case.ip, account=case.account,
                   status=case.status, version=case.version, evidence_version=case.evidence_version, owner_id=case.owner,
                   owner=owner.name if owner else None, first=case.first, last=case.last, level=case.level,
-                  wazuh_severity=severity, priority="Critical" if case.linked_success else severity, synthetic=case.synthetic,
-                  failures=sum(e.kind == "failure" for e in records), detections=sum(e.kind == "detection" for e in records),
+                  wazuh_severity=severity, priority=priority, priority_reason=priority_reason, synthetic=case.synthetic,
+                  failures=sum(e.kind == "failure" for e in records), successes=sum(e.kind == "success" for e in records),
+                  detections=sum(e.kind == "detection" for e in records), coverage=case.coverage,
+                  context_state="checking" if checking else case.coverage,
+                  context_checked=case.context_checked, context_attempted=case.context_attempted,
+                  draft_stale=draft_stale, preliminary_assessment=preliminary["assessment"],
+                  disposition=disposition, disposition_label=disposition_label,
                   draft_pending=bool(case.job and case.job_expires > now()))
     if detail:
-        trail = db.scalars(select(Activity).where(Activity.case_id == case.id).order_by(Activity.at.desc(), Activity.id.desc()).limit(100))
-        result.update(draft=case.draft, submitted=case.submitted, coverage=case.coverage,
+        trail = list(db.scalars(select(Activity).where(Activity.case_id == case.id).order_by(Activity.at.desc(), Activity.id.desc()).limit(100)))
+        reviewer = next((a.actor for a in trail if a.action in ("review", "resolve")), None)
+        result.update(draft=case.draft, submitted=case.submitted, preliminary=preliminary,
+                      disposition_reason=active_draft.get("disposition_reason") if active_draft else None,
+                      handoff_note=active_draft.get("handoff_note") if active_draft else None,
+                      reviewer=reviewer,
                       evidence=[dict(id=e.id, at=e.at, kind=e.kind, rule=e.rule, level=e.level, index=e.index, document=e.document) for e in records],
                       activity=[dict(at=a.at, actor=a.actor, action=a.action, detail=a.detail) for a in trail])
     return result
