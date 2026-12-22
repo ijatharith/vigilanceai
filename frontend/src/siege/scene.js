@@ -1153,11 +1153,7 @@ export function createScene(canvas, onPositions) {
       ];
       backFirs.forEach(([tx, ty, h]) => drawAlpineFir(g, tx, ty, h, isDusk));
 
-      // 9. BLIT BAKED 176x152 CASTLE FORTRESSES ONTO THEIR PROMONTORIES
-      const castleSpr = isDusk ? SPRITES.castle.dusk : SPRITES.castle.night;
-      CASTLES.forEach(castle => {
-        g.drawImage(castleSpr, Math.round(castle.x - 88), Math.round(castle.y - 128));
-      });
+      // 9. CASTLE FORTRESSES ARE DRAWN PER-FRAME IN THE DEPTH-SORTED LOOP (supports per-castle hit shake)
 
       // 10. COZY HILLSIDE COTTAGES, WOODLAND OAK CLUSTERS & LAKESIDE PIERS
       COZY_COTTAGES.forEach(cot => drawCozyCottage(g, cot, isDusk));
@@ -1219,7 +1215,6 @@ export function createScene(canvas, onPositions) {
       targetY: WORLD_H * 0.5,
       targetZoom: 1.0,
       vx: 0, vy: 0,
-      shake: 0,
       dragging: false,
       dragStartX: 0, dragStartY: 0,
       camStartX: 0, camStartY: 0,
@@ -1295,6 +1290,10 @@ export function createScene(canvas, onPositions) {
     const embers = [];
     const chimneySmoke = [];
     const castleFlash = {};
+    const castleShake = {};
+    function hitCastle(id, amount) {
+      if (!state.motionPaused && id) castleShake[id] = Math.max(castleShake[id] || 0, amount);
+    }
     let frameTick = 0;
     let lastFrameTs = 0;
 
@@ -1902,11 +1901,10 @@ export function createScene(canvas, onPositions) {
             vs.scale = 2.8 - 1.8 * ease;
             vs.facing = endX < startX ? -1 : 1;
             vs.behindTower = false;
-            if (vs.arriveT < 0.25) cam.shake = Math.max(cam.shake, 2.5);
             if (vs.arriveT > 0.72) vs.attackPhase = 'fire';
             if (vs.arriveT >= 1) {
               vs.arriving = false; vs.attackPhase = 'fly'; vs.orbitAngle = 0;
-              cam.shake = 4.4;
+              hitCastle(castle.id, 3.0);
               spawnParticles(castle.x, castle.y - 38, 22, ['#fff8c4', '#f2a833', '#ea580c'], 2.4);
             }
           } else {
@@ -1920,7 +1918,6 @@ export function createScene(canvas, onPositions) {
             vs.scale = 1;
             if (frameTick % 14 === 0) {
               spawnParticles(vs.x, vs.y + 4, 5, ['#98a5b5', '#525e73'], 1.2);
-              cam.shake = Math.max(cam.shake, 1.2);
             }
             if (vs.arriveT >= 1) {
               vs.arriving = false; vs.attackPhase = 'windup'; vs.phaseTimer = 22;
@@ -1939,7 +1936,7 @@ export function createScene(canvas, onPositions) {
             }
             if (vs.evolveT >= 0.5 && !vs.evolveBurst) {
               vs.evolveBurst = true;
-              cam.shake = Math.max(cam.shake, 5.2);
+              hitCastle(castle.id, 3.4);
               spawnParticles(vs.x, vs.y - 18, 28, ['#fff8c4', '#f2a833', '#ea580c', '#dc2626'], 2.8, true, 0.02);
             }
             if (c.status === STATUS.NEW) {
@@ -1986,6 +1983,7 @@ export function createScene(canvas, onPositions) {
                 vs.attackPhase = 'fire';
                 if (!state.motionPaused && frameTick % 6 === 0) {
                   spawnParticles(castle.x + (Math.random() - 0.5) * 24, castle.y - 38, 4, ['#fff8c4', '#f2a833', '#ea580c'], 1.8);
+                  hitCastle(castle.id, 1.8);
                 }
               } else if (cosA <= -0.35 && cosA > -0.65) {
                 vs.attackPhase = 'roar';
@@ -2013,7 +2011,7 @@ export function createScene(canvas, onPositions) {
                   vs.attackPhase = 'windup'; vs.phaseTimer = 24;
                 } else if (vs.attackPhase === 'windup') {
                   vs.attackPhase = 'smash'; vs.phaseTimer = 14;
-                  cam.shake = Math.max(cam.shake, 3.6);
+                  hitCastle(castle.id, 2.8);
                   spawnParticles(Math.min(castle.x - 20, vs.x + 28), vs.y - 4, 18, ['#98a5b5', '#e8c67c', '#754e34', '#fff6d1'], 2.4);
                 } else if (vs.attackPhase === 'smash') {
                   vs.attackPhase = 'roar'; vs.phaseTimer = 26;
@@ -2038,7 +2036,7 @@ export function createScene(canvas, onPositions) {
               vs.behindTower = false; vs.falling = true; vs.fallT = 0;
               vs.fallStartX = vs.x; vs.fallStartY = vs.y;
               spawnParticles(vs.x, vs.y - 8, 20, ['#e0f2fe', '#38bdf8', '#f5c469'], 2.4);
-              cam.shake = 3.4;
+              hitCastle(castle.id, 2.0);
             }
           }
         }
@@ -2053,7 +2051,7 @@ export function createScene(canvas, onPositions) {
             vs.y = vs.fallStartY + (vs.padY - vs.fallStartY) * ease;
             vs.scale = 1;
             if (vs.fallT >= 1) {
-              vs.falling = false; cam.shake = 4.6;
+              vs.falling = false; hitCastle(castle.id, 2.4);
               spawnParticles(vs.x, vs.y + 4, 24, ['#c4ccd4', '#98a5b5', '#525e73'], 2.2, true, 0.03);
             }
           }
@@ -2064,7 +2062,7 @@ export function createScene(canvas, onPositions) {
           else {
             vs.cageDrop = Math.min(1, vs.cageDrop + 0.068);
             if (vs.cageDrop >= 1) {
-              vs.cageDropping = false; cam.shake = 4.2;
+              vs.cageDropping = false; hitCastle(castle.id, 2.4);
               spawnParticles(vs.x, vs.y + 6, 20, ['#c4ccd4', '#38bdf8', '#748296'], 2.0);
             }
           }
@@ -2170,22 +2168,30 @@ export function createScene(canvas, onPositions) {
         const castleCases = cases.filter(c => c.endpoint === castle.id && (c.status !== STATUS.RESOLVED || visualStates[c.id]?.dissolving));
 
         // 1. Entities orbiting BEHIND tower
-        let hasBehind = false;
         castleCases.forEach(c => {
           const vs = visualStates[c.id];
           if (vs && vs.behindTower && !vs.arriving) {
             drawBakedEntity(c, vs, castle);
-            hasBehind = true;
           }
         });
 
-        // Re-blit castle spire in front of behind-tower dragons for true 3D occlusion!
-        if (hasBehind && castleSpr) {
+        // 2. Castle sprite + dynamic overlays with localized hit-shake
+        let csx = 0, csy = 0;
+        if (castleShake[castle.id] > 0.15 && !state.motionPaused) {
+          const amp = castleShake[castle.id];
+          csx = Math.round((Math.random() - 0.5) * amp * 2);
+          csy = Math.round((Math.random() - 0.5) * amp * 0.7);
+          castleShake[castle.id] *= Math.pow(0.84, step);
+        } else {
+          castleShake[castle.id] = 0;
+        }
+        wctx.save();
+        if (csx || csy) wctx.translate(csx, csy);
+        if (castleSpr) {
           wctx.drawImage(castleSpr, Math.round(castle.x - 88), Math.round(castle.y - 128));
         }
-
-        // 2. Dynamic castle flags, torches, braziers & cyan AI scanner
         drawCastleDynamicOverlays(castle, castleCases, frameTick);
+        wctx.restore();
 
         // 3. Entities IN FRONT of tower
         castleCases.forEach(c => {
@@ -2247,18 +2253,12 @@ export function createScene(canvas, onPositions) {
       /* === STEP 2: CRISP PIXELATED BLIT FROM FRAMEBUFFER TO VIEWPORT === */
       ctx.save();
       ctx.imageSmoothingEnabled = false;
-      let shakeX = 0, shakeY = 0;
-      if (cam.shake > 0.2 && !state.motionPaused) {
-        shakeX = Math.round((Math.random() - 0.5) * cam.shake);
-        shakeY = Math.round((Math.random() - 0.5) * cam.shake);
-        cam.shake *= 0.84;
-      } else cam.shake = 0;
 
       const effScale = baseCoverScale * cam.zoom;
       const drawW = Math.ceil(WORLD_W * effScale);
       const drawH = Math.ceil(WORLD_H * effScale);
-      const drawX = Math.round(viewW * 0.5 - cam.x * effScale + shakeX);
-      const drawY = Math.round(viewH * 0.5 - cam.y * effScale + shakeY);
+      const drawX = Math.round(viewW * 0.5 - cam.x * effScale);
+      const drawY = Math.round(viewH * 0.5 - cam.y * effScale);
 
       ctx.drawImage(worldCanvas, drawX, drawY, drawW, drawH);
       ctx.restore();
@@ -2301,7 +2301,7 @@ export function createScene(canvas, onPositions) {
             if (c.status === STATUS.REVIEW || c.status === STATUS.REVISION || c.status === STATUS.APPROVED) {
               sprite.rattleTimer = 36;
             }
-            cam.shake = Math.max(cam.shake, 3.8);
+            if (castle) hitCastle(castle.id, 2.6);
             spawnParticles(sprite.x, sprite.y - 24, 18, ['#fff8c4', '#f2a833', '#ea580c', '#dc2626'], 2.2, true, 0.02);
           }
           if (old.status !== c.status) {
