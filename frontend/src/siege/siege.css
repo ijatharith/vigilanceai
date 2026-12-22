@@ -221,6 +221,14 @@ small,.muted{color:var(--text-muted)}
 .notice.warning{background:#442f10c9;border-color:#f2b84b80;color:#ffebc2}
 .outcome-card{border-color:#66d4ff55}
 .disposition-box{margin-top:.85rem;padding-top:.7rem;border-top:1px solid var(--border-subtle)}
+.ai-suggest{
+  background:#0d1e36;border:1px solid #66d4ff44;border-radius:8px;
+  padding:.6rem .75rem;margin:.45rem 0 .65rem;font-size:.82rem;line-height:1.45;
+  color:var(--text-secondary);
+}
+.ai-suggest-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:.35rem}
+.ai-suggest-head strong{color:#c9f0ff;font-size:.82rem}
+.ai-suggest p{margin:.3rem 0 .45rem}
 
 .actions{display:flex;flex-wrap:wrap;gap:.5rem;margin:.65rem 0}
 .cites{display:inline-flex;flex-wrap:wrap;gap:.35rem;margin-top:.2rem}

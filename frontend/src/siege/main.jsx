@@ -654,6 +654,12 @@ function App() {
             <h3>Limits</h3>{draftItems("limitations")}
             {canEdit&&<div className="disposition-box">
               <h3>Case disposition</h3>
+              {draft.ai_suggestion?.justification&&<div className="ai-suggest" role="note">
+                <div className="ai-suggest-head"><strong>AI draft suggestion</strong><span className="meta-line">Advisory only · Choose disposition below</span></div>
+                <p>{draft.ai_suggestion.justification}</p>
+                {draft.ai_suggestion.handoff&&<p className="meta-line"><strong>Suggested hand-off:</strong> {draft.ai_suggestion.handoff}</p>}
+                <button type="button" className="info-copy" onClick={()=>setEdited({...edited,disposition_reason:draft.ai_suggestion.justification,...(draft.ai_suggestion.handoff?{handoff_note:draft.ai_suggestion.handoff}:{})})}>Apply AI suggestion</button>
+              </div>}
               <div className="field-group">
                 <label htmlFor="case-disposition">Disposition</label>
                 <select id="case-disposition" value={dispValue} onChange={e=>setEdited({...edited,disposition:e.target.value})}>

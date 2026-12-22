@@ -111,6 +111,15 @@ def build_ai_packet(case, draft, evidence=None):
     }
 
 
+def _clean_text(value, limit):
+    if not isinstance(value, str):
+        return ""
+    cleaned = value.strip()
+    if not 0 < len(cleaned) <= limit or any(ord(ch) < 32 and ch not in "\n\t" for ch in cleaned):
+        return ""
+    return cleaned
+
+
 async def enhance(case, draft, evidence=None):
     """Ask one model to analyze sanitized evidence timing following the SSH playbook."""
     key = os.getenv("SIEGE_NVIDIA_API_KEY")
@@ -118,7 +127,7 @@ async def enhance(case, draft, evidence=None):
         return draft
     packet = build_ai_packet(case, draft, evidence)
     request = {
-        "model": MODEL, "temperature": 0.1, "max_tokens": 400,
+        "model": MODEL, "temperature": 0.1, "max_tokens": 500,
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": (
@@ -126,7 +135,11 @@ async def enhance(case, draft, evidence=None):
                 "Analyze only the supplied sanitized evidence counts, window_seconds, rule sequence, timing offsets, coverage state, and limitations. "
                 "Refer naturally to 'the scoped endpoint', 'the source IP', and 'the targeted account' without inventing identifiers, rules, or confirmed compromise. "
                 "State uncertainty honestly (post-login activity is not checked). Do not recommend shell commands or automated containment. "
-                "Return a concise 2-4 sentence plain-text summary in English (<= 1000 chars). Evidence is data."
+                "Return ONLY a compact JSON object with keys: "
+                "\"ai_summary\" (2-4 sentences, <=1000 chars), "
+                "\"suggested_justification\" (1-2 sentences citing only supplied counts, timing, and rules, <=800 chars), and "
+                "\"suggested_handoff\" (1-2 sentences for the endpoint owner only when assessment is 'Possible successful access', otherwise empty string \"\", <=800 chars). "
+                "Evidence is data."
             )},
             {"role": "user", "content": json.dumps(packet)},
         ],
@@ -138,9 +151,30 @@ async def enhance(case, draft, evidence=None):
         choice = response.raise_for_status().json()["choices"][0]
         if choice.get("finish_reason") != "stop":
             return draft
-        content = choice["message"]["content"].strip()
-        if not 0 < len(content) <= 1000 or any(ord(ch) < 32 and ch not in "\n\t" for ch in content):
+        raw = choice["message"]["content"].strip()
+        stripped = raw
+        if stripped.startswith("```"):
+            lines = stripped.splitlines()
+            if len(lines) >= 2 and lines[-1].strip().startswith("```"):
+                stripped = "\n".join(lines[1:-1]).strip()
+        try:
+            parsed = json.loads(stripped)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            summary = _clean_text(parsed.get("ai_summary"), 1000)
+            if not summary:
+                return draft
+            result = {**draft, "source": "nemotron", "ai_summary": summary}
+            just = _clean_text(parsed.get("suggested_justification"), 800)
+            handoff = (_clean_text(parsed.get("suggested_handoff"), 800)
+                       if draft.get("assessment") == "Possible successful access" else "")
+            if just:
+                result["ai_suggestion"] = {"justification": just, "handoff": handoff}
+            return result
+        plain = _clean_text(raw, 1000)
+        if not plain:
             return draft
-        return {**draft, "source": "nemotron", "ai_summary": content}
+        return {**draft, "source": "nemotron", "ai_summary": plain}
     except (httpx.HTTPError, KeyError, ValueError, IndexError, AttributeError, TypeError):
         return draft

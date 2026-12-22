@@ -724,14 +724,17 @@ def test_ai_packet_includes_sanitized_timeline_and_strips_identifiers(monkeypatc
     assert "ai_summary" not in offline_res
 
     captured = {}
+    reply_text = {"content": json.dumps({
+        "ai_summary": "One failed SSH attempt preceded a brute-force detection and a linked success 268 seconds later.",
+        "suggested_justification": "Rule 5760 failure followed by Rule 5763 detection and Rule 40112 linked success after 268s.",
+        "suggested_handoff": "Escalate to the endpoint owner to verify session authorization.",
+    })}
 
     class FakeResp:
         def raise_for_status(self):
             return self
         def json(self):
-            return {"choices": [{"finish_reason": "stop", "message": {
-                "content": "One failed SSH attempt preceded a brute-force detection and a linked success 268 seconds later."
-            }}]}
+            return {"choices": [{"finish_reason": "stop", "message": {"content": reply_text["content"]}}]}
 
     class FakeClient:
         def __init__(self, **_kwargs):
@@ -750,10 +753,24 @@ def test_ai_packet_includes_sanitized_timeline_and_strips_identifiers(monkeypatc
     assert cloud_res["source"] == "nemotron"
     assert cloud_res["assessment"] == "Possible successful access"
     assert "268 seconds" in cloud_res["ai_summary"]
+    assert cloud_res["ai_suggestion"] == {
+        "justification": "Rule 5760 failure followed by Rule 5763 detection and Rule 40112 linked success after 268s.",
+        "handoff": "Escalate to the endpoint owner to verify session authorization.",
+    }
+    assert "disposition" not in cloud_res
+    assert "disposition_reason" not in cloud_res
+    assert "handoff_note" not in cloud_res
     sent_user = captured["payload"]["messages"][1]["content"]
     assert "100.113.46.112" not in sent_user
     assert "secret-admin" not in sent_user
     assert "40112" in sent_user
+
+    # Plain-text non-JSON reply degrades cleanly without ai_suggestion
+    reply_text["content"] = "Plain fallback summary from model."
+    plain_res = asyncio.run(playbook.enhance(case, draft, records))
+    assert plain_res["source"] == "nemotron"
+    assert plain_res["ai_summary"] == "Plain fallback summary from model."
+    assert "ai_suggestion" not in plain_res
 
 
 def test_admin_can_delete_case_permanently_and_delete_member():
