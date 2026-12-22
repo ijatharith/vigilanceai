@@ -99,6 +99,8 @@ function schedule(ctx, out, part, start) {
 export function createSound({
   AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext,
   storage = globalThis.localStorage,
+  // Browsers only unlock audio during a click; outside one, a locked context would queue sounds and burst them later.
+  isActive = () => globalThis.navigator?.userActivation?.isActive ?? true,
 } = {}) {
   let muted = false;
   try { muted = storage?.getItem(STORAGE_KEY) === "off"; } catch { muted = false; }
@@ -113,7 +115,10 @@ export function createSound({
         master.gain.value = MASTER_GAIN;
         master.connect(ctx.destination);
       }
-      if (ctx.state === "suspended") ctx.resume?.().catch?.(() => {});
+      if (ctx.state === "suspended") {
+        if (!isActive()) return; // drop it rather than queue it
+        ctx.resume?.().catch?.(() => {});
+      }
       const start = ctx.currentTime + 0.01;
       for (const part of RECIPES[name]) schedule(ctx, master, part, start);
     } catch {

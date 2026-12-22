@@ -103,6 +103,18 @@ test("every sound schedules at least one valid note", () => {
   }
 });
 
+test("sounds are dropped, not queued, while audio is locked before the first click", () => {
+  let made;
+  class Locked extends RecordingCtx { constructor() { super(); this.state = "suspended"; this.resumed = 0; made = this; } resume() { this.resumed++; return Promise.resolve(); } }
+  const locked = createSound({AudioCtx: Locked, storage: null, isActive: () => false});
+  locked.play("horn");
+  assert.equal(made.started.length, 0);
+  const clicked = createSound({AudioCtx: Locked, storage: null, isActive: () => true});
+  clicked.play("horn");
+  assert.ok(made.started.length > 0);
+  assert.equal(made.resumed, 1);
+});
+
 test("a broken AudioContext never throws out of play", () => {
   class Broken { constructor() { throw new Error("no audio"); } }
   const s = createSound({AudioCtx: Broken, storage: null});
