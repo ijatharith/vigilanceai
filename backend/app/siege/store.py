@@ -1,6 +1,7 @@
 """Tables and evidence rules for the independent SSH case workspace."""
 
 import hashlib
+import hmac
 import secrets
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
@@ -33,6 +34,26 @@ def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
+
+
+def hash_password(password, salt=None):
+    salt = salt or secrets.token_bytes(16)
+    key = hashlib.scrypt(password.encode(), salt=salt, dklen=32, **SCRYPT)
+    return f"scrypt${SCRYPT['n']}${SCRYPT['r']}${SCRYPT['p']}${salt.hex()}${key.hex()}"
+
+
+def check_password(password, stored):
+    """Constant-time check; a missing hash still costs one scrypt so unknown usernames take as long."""
+    try:
+        _, n, r, p, salt, key = (stored or "").split("$")
+        expected, salt, params = bytes.fromhex(key), bytes.fromhex(salt), dict(n=int(n), r=int(r), p=int(p))
+    except ValueError:
+        expected, salt, params = b"", b"\0" * 16, SCRYPT
+    actual = hashlib.scrypt(password.encode(), salt=salt, dklen=32, **params)
+    return bool(expected) and hmac.compare_digest(actual, expected)
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -43,6 +64,8 @@ class Member(Base):
     name: Mapped[str] = mapped_column(String(80))
     role: Mapped[str] = mapped_column(String(16))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    username: Mapped[str | None] = mapped_column(String(32), unique=True, index=True)
+    password_hash: Mapped[str | None] = mapped_column(String(255))
 
 
 class Token(Base):
@@ -52,6 +75,18 @@ class Token(Base):
     expires: Mapped[str] = mapped_column(String(32))
     role: Mapped[str | None] = mapped_column(String(16))
     member_id: Mapped[str | None] = mapped_column(ForeignKey(Member.id))
+    created_by: Mapped[str | None] = mapped_column(String(32))
+    created: Mapped[str | None] = mapped_column(String(32))
+
+
+class AuthEvent(Base):
+    """Sign-in and team changes. Never holds tokens or passwords."""
+    __tablename__ = "siege_auth_events"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    at: Mapped[str] = mapped_column(String(32), default=now, index=True)
+    actor: Mapped[str] = mapped_column(String(80))
+    action: Mapped[str] = mapped_column(String(40))
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class Endpoint(Base):
@@ -132,16 +167,27 @@ def connect(url):
     return engine, sessionmaker(engine, expire_on_commit=False)
 
 
+LATER_COLUMNS = {
+    "siege_cases": {"context_checked": "VARCHAR(32)", "context_attempted": "VARCHAR(32)"},
+    "siege_members": {"username": "VARCHAR(32)", "password_hash": "VARCHAR(255)"},
+    "siege_tokens": {"created_by": "VARCHAR(32)", "created": "VARCHAR(32)"},
+}
+
+
 def ensure_schema(engine):
     """Idempotently add nullable columns introduced after the initial Siege schema."""
     inspector = inspect(engine)
-    if "siege_cases" not in inspector.get_table_names():
-        return
-    existing = {col["name"] for col in inspector.get_columns("siege_cases")}
+    tables = set(inspector.get_table_names())
     with engine.begin() as conn:
-        for column in ("context_checked", "context_attempted"):
-            if column not in existing:
-                conn.execute(text(f"ALTER TABLE siege_cases ADD COLUMN {column} VARCHAR(32)"))
+        for table, columns in LATER_COLUMNS.items():
+            if table not in tables:
+                continue
+            existing = {col["name"] for col in inspector.get_columns(table)}
+            for column, kind in columns.items():
+                if column not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {kind}"))
+        if "siege_members" in tables:
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_siege_members_username ON siege_members (username)"))
 
 
 def normalize(hit):

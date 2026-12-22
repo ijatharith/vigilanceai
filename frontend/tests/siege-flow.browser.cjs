@@ -13,19 +13,31 @@ async function main() {
     for (const page of [analyst, reviewer]) page.on("pageerror", err => errors.push(err.message));
     const button = (scope, name) => scope.getByRole("button", { name, exact: true });
     const openPanel = page => page.getByRole("complementary", { name: "Case investigation" });
+    const password = "browser check " + Date.now().toString(36);
+    const usernameFor = name => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 20) + "-" + Date.now().toString(36);
     async function join(page, name, token) {
-      await page.goto(origin);
+      await page.goto(origin + "#" + token);
+      await page.getByText("Invited by", { exact: true }).waitFor();
+      const username = usernameFor(name);
       await page.getByLabel("Name", { exact: true }).fill(name);
-      await page.getByLabel("Invitation", { exact: true }).fill(token);
+      await page.getByLabel("Username", { exact: true }).fill(username);
+      await page.getByLabel("Password", { exact: true }).fill(password);
+      await page.getByLabel("Confirm password", { exact: true }).fill(password);
       await button(page, "Join workspace").click();
       await button(page, "Sign out").waitFor();
+      return username;
     }
     const runLabel = process.env.SIEGE_TEST_LABEL || "Browser verification";
     await join(analyst, runLabel, invitation);
     await button(analyst, "Team & setup").click();
     await button(analyst, "Invite reviewer").click();
     const reviewerInvite = (await analyst.getByLabel("One-time invitation link").inputValue()).split("#")[1];
-    await join(reviewer, runLabel + " reviewer", reviewerInvite);
+    const reviewerName = await join(reviewer, runLabel + " reviewer", reviewerInvite);
+    await button(reviewer, "Sign out").click();
+    await reviewer.getByLabel("Username", { exact: true }).fill(reviewerName);
+    await reviewer.getByLabel("Password", { exact: true }).fill(password);
+    await button(reviewer, "Sign in").click();
+    await button(reviewer, "Sign out").waitFor();
 
     const demo = analyst.waitForResponse(res => res.url().endsWith("/api/siege/demo") && res.request().method() === "POST");
     await button(analyst, "Add Critical demo case").click();

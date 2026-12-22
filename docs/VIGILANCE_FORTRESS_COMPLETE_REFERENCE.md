@@ -341,12 +341,18 @@ OpenAPI/Swagger docs are intentionally disabled in production (`docs_url=None, r
 | Method | Path | Auth / Role | Key Inputs & Limits | Success | Key Error Codes |
 | --- | --- | --- | --- | --- | --- |
 | `GET` | `/api/siege/health` | Public | — | `200` `{status, monitor, checked}` | — |
-| `POST` | `/api/siege/join` | Public (invite / bootstrap) | `token` (20–128 chars), `name` (1–80 chars) | `200` member + sets `vigil_siege` cookie | `403` invalid/expired/used, `422` blank name |
-| `GET` | `/api/siege/me` | Any signed-in | Cookie `vigil_siege` | `200` `{id, name, role}` | `401` |
+| `POST` | `/api/siege/invite/check` | Public (rate-limited) | `token` | `200` `{role, invited_by, expires, recovery, name, username}`; does not use the invite | `403` invalid/expired/used, `429` |
+| `POST` | `/api/siege/join` | Public (invite / bootstrap, rate-limited) | `token`, `password` (12–128, not the username); new members also `name` (1–80) and `username` (3–32, `[a-z0-9._-]`, lowercased, unique). Recovery keeps name and username | `200` member + sets `vigil_siege` cookie | `403` invalid/expired/used, `409` username taken, `422`, `429` |
+| `POST` | `/api/siege/login` | Public (5 failures / 15 min per IP+username) | `username`, `password` | `200` member + sets `vigil_siege` cookie | `401` wrong or revoked, `429` |
+| `POST` | `/api/siege/account/credentials` | Signed-in member with no password yet | `username`, `password` | `200` member | `409` already set or username taken, `422` |
+| `GET` | `/api/siege/me` | Any signed-in | Cookie `vigil_siege` | `200` `{id, name, role, username, needs_credentials}` | `401` |
 | `POST` | `/api/siege/logout` | Any signed-in | `{}` | `200` deletes session token & cookie | `401` |
-| `POST` | `/api/siege/invites` | `admin` | `role` (`analyst`/`reviewer`), optional `member_id` (32 hex) for recovery | `200` `{token}` (24h one-time) | `401`, `403`, `409` invalid recovery target |
-| `GET` | `/api/siege/team` | `admin` | — | `200` list of `{id, name, role, active}` | `401`, `403` |
-| `POST` | `/api/siege/team/{member_id}/revoke` | `admin` | Path `member_id` (cannot revoke `admin`) | `200` sets `active=false` & deletes all tokens | `401`, `403`, `404` |
+| `POST` | `/api/siege/invites` | `admin` | `role` (`admin`/`analyst`/`reviewer`), `hours` (1–168, default 24), optional `member_id` (32 hex) for recovery | `200` `{token, expires}` (one-time) | `401`, `403`, `409` invalid recovery target, `422` |
+| `GET` | `/api/siege/invites` | `admin` | — | `200` unexpired invites `{id, role, expires, created, created_by, recovery_for}` (never the token) | `401`, `403` |
+| `POST` | `/api/siege/invites/{id}/revoke` | `admin` | Path `id` from the list | `200` deletes the invite | `401`, `403`, `404` |
+| `GET` | `/api/siege/audit` | `admin` | — | `200` last 100 sign-in and team events `{at, actor, action, detail}` | `401`, `403` |
+| `GET` | `/api/siege/team` | `admin` | — | `200` list of `{id, name, role, username, needs_credentials, active}` | `401`, `403` |
+| `POST` | `/api/siege/team/{member_id}/revoke` | `admin` | Path `member_id`; admins can revoke other admins, never themselves or the last active admin | `200` sets `active=false` & deletes all tokens | `401`, `403`, `404`, `409` self or last admin |
 | `GET` | `/api/siege/agents` | `admin` | — | `200` non-`000` Wazuh agents `{id, name, status}` | `401`, `403`, `503` Manager unreachable |
 | `POST` | `/api/siege/endpoints` | `admin` | `id` (`^[0-9]{3,12}$`), `active` (`bool`) | `200` updates endpoint & increments `mon.epoch` | `401`, `403`, `404` missing in Wazuh, `409` >4 active |
 | `GET` | `/api/siege/cases` | Any signed-in | `history` (`bool`), `offset` (`int`, page size `100`) | `200` `{cases, next_offset, endpoints}` | `401` |
@@ -355,6 +361,13 @@ OpenAPI/Swagger docs are intentionally disabled in production (`docs_url=None, r
 | `POST` | `/api/siege/cases/{case_id}/refresh` | Owner (`In Investigation` / `Needs Revision`) | `version` (`>=1`) | `200` updated case detail | `403`, `404`, `409` stale version |
 | `POST` | `/api/siege/cases/{case_id}/{action}` | Role-scoped per action | `action`: `claim`, `save`, `submit`, `review`, `resolve`, `comment`; `version`, `reason` (≤1200), `decision` (`approve`/`revise`), edited draft fields | `200` updated case detail | `403`, `404`, `409` stale version/evidence, `422` invalid edit/missing reason |
 | `POST` | `/api/siege/demo` | `admin` (if `!live` or `SIEGE_ALLOW_FIXTURES=true`) | `scenario`: `possible_access` (Critical/Dragon) or `failed_only` (High/Ogre) | `200` synthetic case (`fixture-a` / `fixture-b`, `192.0.2.10`, `demo-operator`, 12 failures + 1 detection + optional `5715`) | `401`, `403`, `404` disabled, `409` >4 slots |
+
+### Sign-in model
+- Invites are single-use links (`/#<token>`). The joiner sees the role, inviter and expiry, then picks a username and password. After that they sign in with those.
+- Passwords are hashed with scrypt (`n=2^14, r=8, p=1`, 16-byte salt). Invite and session tokens are stored only as SHA-256 hashes. Sessions last 7 days.
+- Failed invites are rate-limited to 20 per 10 min per client IP (nginx passes `X-Real-IP`). Limits are in memory and reset on restart.
+- Expired tokens are purged at startup and on each join or sign-in. Members created before passwords existed are asked to set a username and password once.
+- `siege_auth_events` records joins, sign-ins, failed sign-ins (the username only when the account exists), invites, revokes and sign-outs. It never stores tokens or passwords.
 
 ### Edit & Restart Semantics
 - **`save`:** Preserves every observation/recommendation citation ID from the generated draft — changing the count of items or submitting empty/`>1200`-char text returns `422`.
@@ -469,7 +482,7 @@ Even an `admin` **cannot** approve or resolve their own drafted/owned case. A se
 | --- | --- | --- |
 | `SIEGE_DB_PASSWORD` | PostgreSQL `siege` role password | Secret (VM101 `.env` only) |
 | `SIEGE_BOOTSTRAP_TOKEN` | One-time first-admin join token (54 chars) | Secret (used once by `majdi` admin) |
-| `SIEGE_ORIGIN` | Allowed CSRF origin | `https://docker.tailfec4f0.ts.net` |
+| `SIEGE_ORIGIN` | Allowed CSRF origin. Required in live mode: the backend refuses to start without it, and every non-GET request must send this exact `Origin` | `https://docker.tailfec4f0.ts.net` |
 | `SIEGE_SECURE_COOKIES` | Cookie `Secure` flag | `true` |
 | `SIEGE_WATCH_ENABLED` | Enable 5s Indexer poller | `true` |
 | `SIEGE_ALLOW_FIXTURES` | Allow admin Demo cases in live mode | `true` |
