@@ -41,6 +41,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
 button:disabled{opacity:.5;cursor:not-allowed}
 .primary{background:var(--accent-bg);border-color:var(--accent-border);color:#fff;font-weight:700}
 .primary:hover:not(:disabled){background:var(--accent-bg-hover);border-color:#88e0ff}
+.danger{background:#4a1929;border-color:#ff879666;color:#ffd9e2}
+.danger:hover:not(:disabled){background:#632136;border-color:#ff9eaa}
 .full-btn{width:100%;margin:.2rem 0 .7rem}
 .mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
 .svg-icon{display:block;flex-shrink:0}

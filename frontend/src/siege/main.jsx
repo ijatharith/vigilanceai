@@ -241,6 +241,28 @@ function App() {
     try {const c=await api("/demo",{scenario});await refresh();await openCase(c.id);}
     catch(e){setError(e.message);}
   }
+  async function deleteDemoCase(id) {
+    setBusy(true); setError("");
+    try {
+      await api("/demo/" + id + "/delete", {});
+      setArchive(list => list.filter(c => c.id !== id));
+      setRemoved(list => list.filter(c => c.id !== id));
+      if (selectedId.current === id) closeCase();
+      await refresh();
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+  async function clearDemoCases() {
+    setBusy(true); setError("");
+    try {
+      await api("/demo/clear", {});
+      setArchive(list => list.filter(c => !c.synthetic));
+      setRemoved(list => list.filter(c => !c.synthetic));
+      if (selected?.synthetic) closeCase();
+      await refresh();
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
   async function login(event) {
     event.preventDefault();setError("");
     try {const info=new FormData(event.currentTarget); setSession(await api("/join",{token:joinToken.trim(),name:String(info.get("name"))}));setJoinToken("");}
@@ -335,6 +357,7 @@ function App() {
             <button className="primary" disabled={busy||!reason.trim()} onClick={()=>perform("review",{reason,decision:"approve"})}>Approve draft</button>
             <button disabled={busy||!reason.trim()} onClick={()=>perform("review",{reason,decision:"revise"})}>Request changes</button></>}</div>
           </section>}
+          {session.role==="admin"&&selected.synthetic&&<div className="actions"><button className="danger" disabled={busy} onClick={()=>deleteDemoCase(selected.id)}>Delete demo case</button></div>}
         </>}
         {tab==="Evidence"&&<><p className="muted">Coverage: {selected.coverage.replaceAll("_"," ")}. Source records remain in Wazuh.</p>{selected.evidence.map(e=><article id={"evidence-"+e.id} key={e.id} className={"card "+(evidenceId===e.id?"highlight":"")}><h3>{e.kind} · <span className="mono">{shortId(e.id)}</span></h3><p className="meta-line"><span className="mono">{clock(e.at)}</span> · Rule <span className="mono">{e.rule}</span> · <span className="mono">L{e.level}</span></p><small className="mono evidence-path">{e.index} / {e.document}</small></article>)}</>}
         {tab==="Timeline"&&<>{selected.activity.map((a,i)=><article className="card" key={i}><h3>{a.action}</h3><p className="meta-line">{a.actor} · <span className="mono">{clock(a.at)}</span></p>{a.detail.reason&&<p>{a.detail.reason}</p>}{a.detail.revision&&<p>{a.detail.revision.summary}</p>}</article>)}
@@ -403,7 +426,7 @@ function App() {
       <section className="setup-section">
         <h2>Demo fixtures</h2>
         <p className="muted">Creates a case from synthetic evidence.</p>
-        <div className="actions"><button onClick={()=>fixture("failed_only")}>Add High demo case</button><button onClick={()=>fixture("possible_access")}>Add Critical demo case</button></div>
+        <div className="actions"><button onClick={()=>fixture("failed_only")}>Add High demo case</button><button onClick={()=>fixture("possible_access")}>Add Critical demo case</button><button className="danger" disabled={busy} onClick={clearDemoCases}>Clear demo cases</button></div>
       </section>
       </>}
     </section></div>}

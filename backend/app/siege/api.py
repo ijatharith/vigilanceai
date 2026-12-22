@@ -9,7 +9,7 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.integrations.wazuh import wazuh
 from app.siege import collect, playbook
@@ -402,6 +402,42 @@ def create_app(url, bootstrap_token="", secure_cookies=True, live=False):
             db.add(Activity(case_id=case_id, actor="Demo", action="Synthetic case created"))
             db.flush()
             return case_view(db, case, detail=True)
+
+    @app.post(PREFIX + "/demo/{case_id}/delete")
+    def delete_demo(case_id: str, request: Request):
+        with sessions.begin() as db:
+            current(db, request, ("admin",))
+            db.get(Monitor, 1, with_for_update=True)
+            case = db.get(Case, case_id, with_for_update=True)
+            if not case:
+                raise HTTPException(404, "Case not found.")
+            if not case.synthetic:
+                raise HTTPException(403, "Only synthetic demo cases can be deleted.")
+            endpoint_id = case.endpoint
+            db.execute(delete(Activity).where(Activity.case_id == case.id))
+            db.execute(delete(Evidence).where(Evidence.case_id == case.id))
+            db.delete(case)
+            db.flush()
+            remaining = db.scalar(select(Case.id).where(Case.endpoint == endpoint_id).limit(1))
+            if remaining is None:
+                endpoint = db.get(Endpoint, endpoint_id)
+                if endpoint and endpoint.synthetic:
+                    endpoint.active = False
+            return {"ok": True, "deleted": case_id}
+
+    @app.post(PREFIX + "/demo/clear")
+    def clear_demos(request: Request):
+        with sessions.begin() as db:
+            current(db, request, ("admin",))
+            db.get(Monitor, 1, with_for_update=True)
+            ids = list(db.scalars(select(Case.id).where(Case.synthetic.is_(True))))
+            if ids:
+                db.execute(delete(Activity).where(Activity.case_id.in_(ids)))
+                db.execute(delete(Evidence).where(Evidence.case_id.in_(ids)))
+                db.execute(delete(Case).where(Case.id.in_(ids)))
+            for endpoint in db.scalars(select(Endpoint).where(Endpoint.synthetic.is_(True))):
+                endpoint.active = False
+            return {"ok": True, "deleted_cases": len(ids)}
 
     return app
 

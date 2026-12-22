@@ -83,3 +83,48 @@ def test_ingest_deduplicates_and_keeps_context_separate():
     with sessions() as db:
         assert len(db.scalars(select(Case)).all()) == 2
         assert len(db.scalars(select(Evidence)).all()) == 3
+
+
+def test_demo_cases_can_be_deleted_and_cleared_without_touching_live_cases():
+    from app.siege.api import create_app
+    from app.siege.store import Case, Endpoint, connect
+
+    url = "sqlite+pysqlite:///file:siege_demo_delete?mode=memory&cache=shared&uri=true"
+    application = create_app(url, bootstrap_token="fixture-bootstrap-token-only", secure_cookies=False)
+    with TestClient(application) as admin, TestClient(application) as reviewer:
+        assert admin.post("/api/siege/join", json={"token": "fixture-bootstrap-token-only", "name": "Admin"}).status_code == 200
+        invite = admin.post("/api/siege/invites", json={"role": "reviewer"}).json()["token"]
+        assert reviewer.post("/api/siege/join", json={"token": invite, "name": "Reviewer"}).status_code == 200
+
+        _, sessions = connect(url)
+        with sessions.begin() as db:
+            db.add(Endpoint(id="006", name="vigilance-target", active=True, synthetic=False))
+            db.flush()
+            live_case = Case(id="live-case-0000000000000000000001", endpoint="006", ip="192.0.2.50", account="target",
+                             first="2026-12-22T00:00:00.000+00:00", last="2026-12-22T00:05:00.000+00:00",
+                             level=10, synthetic=False)
+            db.add(live_case)
+
+        demo1 = admin.post("/api/siege/demo", json={"scenario": "possible_access"}).json()
+        assert reviewer.post(f"/api/siege/demo/{demo1['id']}/delete").status_code == 403
+        assert reviewer.post("/api/siege/demo/clear").status_code == 403
+        assert admin.post("/api/siege/demo/live-case-0000000000000000000001/delete").status_code == 403
+
+        deleted = admin.post(f"/api/siege/demo/{demo1['id']}/delete")
+        assert deleted.status_code == 200
+        assert deleted.json() == {"ok": True, "deleted": demo1["id"]}
+        assert admin.get(f"/api/siege/cases/{demo1['id']}").status_code == 404
+        listing = admin.get("/api/siege/cases").json()
+        assert [e["id"] for e in listing["endpoints"]] == ["006"]
+
+        demo2 = admin.post("/api/siege/demo", json={"scenario": "failed_only"}).json()
+        demo3 = admin.post("/api/siege/demo", json={"scenario": "possible_access"}).json()
+        cleared = admin.post("/api/siege/demo/clear")
+        assert cleared.status_code == 200
+        assert cleared.json() == {"ok": True, "deleted_cases": 2}
+        assert admin.get(f"/api/siege/cases/{demo2['id']}").status_code == 404
+        assert admin.get(f"/api/siege/cases/{demo3['id']}").status_code == 404
+
+        after = admin.get("/api/siege/cases").json()
+        assert [e["id"] for e in after["endpoints"]] == ["006"]
+        assert [c["id"] for c in after["cases"]] == ["live-case-0000000000000000000001"]

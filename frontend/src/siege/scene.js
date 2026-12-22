@@ -1315,24 +1315,39 @@ export function createScene(canvas, onPositions) {
       };
     });
 
+    function computeGroundedSlot(castle, slotIndex, isCaged) {
+      const base = isCaged ? castle.reviewPad : castle.courtyardPad;
+      const stepX = 84;
+      const stepY = 66;
+      const dir = base.x > 740 ? -1 : 1;
+      const col = slotIndex % 3;
+      const row = Math.floor(slotIndex / 3);
+      return {
+        x: Math.max(48, Math.min(WORLD_W - 48, base.x + dir * col * stepX)),
+        y: Math.max(120, Math.min(WORLD_H - 24, base.y + row * stepY)),
+      };
+    }
+
     function getEntitySlotOffset(c) {
       const sameEndpoint = cases.filter(x => x.endpoint === c.endpoint && x.status !== STATUS.RESOLVED);
       const sameType = sameEndpoint.filter(x => x.attackerType === c.attackerType);
+      const grounded = sameEndpoint.filter(x => x.status !== STATUS.NEW);
       return {
         idx: Math.max(0, sameType.findIndex(x => x.id === c.id)),
-        allIdx: Math.max(0, sameEndpoint.findIndex(x => x.id === c.id))
+        allIdx: Math.max(0, sameEndpoint.findIndex(x => x.id === c.id)),
+        groundedIdx: Math.max(0, grounded.findIndex(x => x.id === c.id)),
       };
     }
 
     function initVisualState(c, arrivalMode = false) {
       const castle = CASTLES.find(cs => cs.id === c.endpoint);
       if (!castle) return;
-      const { idx, allIdx } = getEntitySlotOffset(c);
+      const { idx, groundedIdx } = getEntitySlotOffset(c);
       const isGrounded = c.status !== STATUS.NEW;
       const isCaged = c.status === STATUS.REVIEW || c.status === STATUS.REVISION || c.status === STATUS.APPROVED;
-      const pad = isCaged ? castle.reviewPad : castle.courtyardPad;
-      const padX = pad.x + (allIdx % 2) * 26 - 8;
-      const padY = pad.y + Math.floor(allIdx / 2) * 14;
+      const slot = computeGroundedSlot(castle, groundedIdx, isCaged);
+      const padX = slot.x;
+      const padY = slot.y;
 
       let startX = padX, startY = padY;
       if (!isGrounded) {
@@ -1340,8 +1355,8 @@ export function createScene(canvas, onPositions) {
           startX = castle.orbitCenter.x + castle.orbitRx;
           startY = castle.orbitCenter.y;
         } else {
-          startX = arrivalMode ? castle.approachStart.x : (castle.gateSpot.x - idx * 24);
-          startY = arrivalMode ? castle.approachStart.y : (castle.gateSpot.y + idx * 6);
+          startX = arrivalMode ? castle.approachStart.x : (castle.gateSpot.x - idx * 54);
+          startY = arrivalMode ? castle.approachStart.y : (castle.gateSpot.y + (idx % 2) * 18);
         }
       }
 
@@ -1489,15 +1504,12 @@ export function createScene(canvas, onPositions) {
       }
     }
 
-    function drawCaptureNet(cx, cy) {
+    function drawCaptureNet(cx, floorY, w = 66, h = 44) {
       const ix = Math.round(cx);
-      const iy = Math.round(cy - 14);
-      const w = 52;
-      const h = 34;
       const left = ix - Math.round(w * 0.5);
-      const top = iy - Math.round(h * 0.5);
+      const top = Math.round(floorY - h);
 
-      // Woven weighted iron-rope mesh draped over restrained attacker
+      // Woven weighted iron-rope mesh draped squarely over the crouched attacker
       wctx.strokeStyle = '#98a5b5';
       wctx.lineWidth = 1;
       for (let x = 0; x <= w; x += 8) {
@@ -1507,8 +1519,12 @@ export function createScene(canvas, onPositions) {
       for (let y = 0; y <= h; y += 8) {
         pxLine(wctx, left, top + y, left + w, top + y, 1, '#cbd5e1');
       }
+      // Outer rope rim frame so silhouette stays crisp
+      wctx.fillStyle = '#475569';
+      wctx.fillRect(left, top, w, 2);
+      wctx.fillRect(left, top + h - 2, w, 2);
       // Heavy steel anchor weights pinning net corners to courtyard stone
-      [[left - 2, top + h - 3], [left + w - 2, top + h - 3], [left + 4, top - 1], [left + w - 8, top - 1]].forEach(([ax, ay]) => {
+      [[left - 2, top + h - 3], [left + w - 2, top + h - 3], [left + 2, top - 1], [left + w - 6, top - 1]].forEach(([ax, ay]) => {
         wctx.fillStyle = '#181e2b'; wctx.fillRect(ax - 1, ay - 1, 6, 5);
         wctx.fillStyle = '#cbd5e1'; wctx.fillRect(ax, ay, 4, 3);
       });
@@ -1647,9 +1663,31 @@ export function createScene(canvas, onPositions) {
         return;
       }
 
+      if (isNetted && !vs.netProjectile && !vs.falling) {
+        const isDragon = c.attackerType === 'dragon';
+        const bank = isDragon ? SPRITES.dragon.caged : SPRITES.ogre.caged;
+        const spr = bank[Math.floor(vs.animFrame * 0.5) % bank.length];
+        const drawX = Math.round(vs.x - spr.width * 0.5);
+        const drawY = Math.round(vs.y - spr.height + 2);
+        wctx.drawImage(spr, drawX, drawY);
+        drawCaptureNet(vs.x, vs.y + 2, isDragon ? 66 : 54, isDragon ? 44 : 46);
+        vs.hitX = vs.x;
+        vs.hitY = vs.y - (isDragon ? 20 : 21);
+        vs.hitR = isDragon ? 36 : 32;
+        if (vs.netFlash > 0) {
+          drawPixelSteppedGlow(wctx, vs.x, vs.y - 12, 24, `rgba(224, 242, 254, ${vs.netFlash})`, null, null);
+          if (!state.motionPaused) vs.netFlash = Math.max(0, vs.netFlash - 0.08);
+        }
+        if (!vs.arriving && (state.selectedCaseId === c.id || state.hoveredCaseId === c.id)) {
+          drawPixelTacticalReticle(vs.hitX, vs.hitY, vs.hitR + 2, vs.hitR + 2, state.selectedCaseId === c.id, c.severity === 'CRITICAL');
+        }
+        wctx.globalAlpha = 1;
+        return;
+      }
+
       if (c.attackerType === 'dragon') {
         let bank = SPRITES.dragon.fly;
-        if (isNetted || vs.falling) bank = SPRITES.dragon.net;
+        if (vs.falling) bank = SPRITES.dragon.net;
         else if (vs.attackPhase === 'inhale') bank = SPRITES.dragon.inhale;
         else if (vs.attackPhase === 'fire') bank = SPRITES.dragon.fire;
         else if (vs.attackPhase === 'roar') bank = SPRITES.dragon.roar;
@@ -1674,7 +1712,7 @@ export function createScene(canvas, onPositions) {
         vs.hitR = 34 * Math.min(1.25, vs.scale);
       } else {
         let bank = SPRITES.ogre.idle;
-        if (isNetted || vs.falling) bank = SPRITES.ogre.net;
+        if (vs.falling) bank = SPRITES.ogre.net;
         else if (vs.arriving) bank = SPRITES.ogre.march;
         else if (vs.attackPhase === 'windup') bank = SPRITES.ogre.windup;
         else if (vs.attackPhase === 'smash') bank = SPRITES.ogre.smash;
@@ -1698,8 +1736,6 @@ export function createScene(canvas, onPositions) {
         drawPixelSteppedGlow(wctx, vs.x, vs.y - 12, 24, `rgba(224, 242, 254, ${vs.netFlash})`, null, null);
         if (!state.motionPaused) vs.netFlash = Math.max(0, vs.netFlash - 0.08);
       }
-
-      if (isNetted && !vs.netProjectile && !vs.falling) drawCaptureNet(vs.x, vs.y);
 
       if (!vs.arriving && (state.selectedCaseId === c.id || state.hoveredCaseId === c.id)) {
         drawPixelTacticalReticle(vs.hitX, vs.hitY, vs.hitR + 2, vs.hitR + 2, state.selectedCaseId === c.id, c.severity === 'CRITICAL');
@@ -1760,8 +1796,8 @@ export function createScene(canvas, onPositions) {
           } else {
             vs.arriveT = Math.min(1, vs.arriveT + 0.013);
             const { idx } = getEntitySlotOffset(c);
-            const destX = castle.gateSpot.x - idx * 24;
-            const destY = castle.gateSpot.y + idx * 6;
+            const destX = castle.gateSpot.x - idx * 54;
+            const destY = castle.gateSpot.y + (idx % 2) * 18;
             vs.x = castle.approachStart.x + (destX - castle.approachStart.x) * vs.arriveT;
             vs.y = castle.approachStart.y + (destY - castle.approachStart.y) * vs.arriveT;
             vs.scale = 1;
@@ -1870,6 +1906,15 @@ export function createScene(canvas, onPositions) {
         }
 
         if (vs.rattleTimer > 0 && !state.motionPaused) vs.rattleTimer--;
+
+        if (c.status !== STATUS.NEW && !vs.netProjectile && !vs.falling && !vs.dissolving) {
+          if (state.motionPaused) {
+            vs.x = vs.padX; vs.y = vs.padY;
+          } else {
+            vs.x += (vs.padX - vs.x) * 0.16;
+            vs.y += (vs.padY - vs.y) * 0.16;
+          }
+        }
 
         if (vs.dissolving) {
           if (state.motionPaused) vs.dissolveT = 1;
@@ -2073,15 +2118,24 @@ export function createScene(canvas, onPositions) {
         const old = previous.get(c.id), sprite = visualStates[c.id];
         const castle = CASTLES.find(e=>e.id===c.endpoint);
         if (!sprite || !old) initVisualState(c, previous.size > 0 && c.status===STATUS.NEW);
-        else if (old.status !== c.status) {
-          if (c.status === STATUS.INVESTIGATING && old.status === STATUS.NEW) {
-            sprite.netProjectile = {t:0,startX:castle.ballistaSpot.x,startY:castle.ballistaSpot.y};
-          } else if (c.status === STATUS.REVIEW) {
-            sprite.netProjectile = null; sprite.falling = false; sprite.cageDrop=0; sprite.cageDropping=true;
-          } else if (c.status === STATUS.APPROVED) {
-            spawnParticles(sprite.x,sprite.y-42,24,['#10b981','#6ee7b7','#f5c469'],2,true);
-          } else if (c.status === STATUS.REVISION) sprite.rattleTimer=36;
-          else if (c.status === STATUS.RESOLVED) { c.status=old.status; sprite.dissolving=true; sprite.dissolveT=0; }
+        else {
+          if (castle && c.status !== STATUS.NEW) {
+            const { groundedIdx } = getEntitySlotOffset(c);
+            const isCaged = c.status === STATUS.REVIEW || c.status === STATUS.REVISION || c.status === STATUS.APPROVED;
+            const slot = computeGroundedSlot(castle, groundedIdx, isCaged);
+            sprite.padX = slot.x;
+            sprite.padY = slot.y;
+          }
+          if (old.status !== c.status) {
+            if (c.status === STATUS.INVESTIGATING && old.status === STATUS.NEW) {
+              sprite.netProjectile = {t:0,startX:castle.ballistaSpot.x,startY:castle.ballistaSpot.y};
+            } else if (c.status === STATUS.REVIEW) {
+              sprite.netProjectile = null; sprite.falling = false; sprite.cageDrop=0; sprite.cageDropping=true;
+            } else if (c.status === STATUS.APPROVED) {
+              spawnParticles(sprite.x,sprite.y-42,24,['#10b981','#6ee7b7','#f5c469'],2,true);
+            } else if (c.status === STATUS.REVISION) sprite.rattleTimer=36;
+            else if (c.status === STATUS.RESOLVED) { c.status=old.status; sprite.dissolving=true; sprite.dissolveT=0; }
+          }
         }
       }
       state.aiRunningForCase=next.find(c=>c.draft_pending)?.id;
