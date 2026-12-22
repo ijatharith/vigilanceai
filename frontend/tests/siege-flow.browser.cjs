@@ -38,6 +38,8 @@ async function main() {
 
     const panel = openPanel(analyst);
     await panel.getByText("Why this case opened").waitFor();
+    await panel.getByText("Possible successful access", { exact: true }).waitFor();
+    await panel.getByText("Not checked").first().waitFor();
     await analyst.locator(".fortress-label").filter({ hasText: fixture.endpoint_name }).waitFor();
     const pixels = await analyst.locator("canvas").evaluate(canvas => {
       const samples = new Set();
@@ -53,11 +55,14 @@ async function main() {
     if (process.env.SIEGE_TEST_SCREENSHOT) await analyst.screenshot({ path: process.env.SIEGE_TEST_SCREENSHOT });
     await button(panel, "Claim case").click();
     await button(panel, "Investigate with AI").click();
-    await panel.getByText("Possible successful access", { exact: true }).waitFor();
+    await panel.getByLabel("Draft summary").waitFor();
     if (process.env.SIEGE_TEST_EXPECT_NEMOTRON === "true") {
       await panel.getByText(/Nemotron assisted/).waitFor();
     }
     await panel.getByLabel("Draft summary").fill("The analyst reviewed the evidence and verified the scope.");
+    await panel.getByLabel("Disposition", { exact: true }).selectOption("possible_compromise");
+    await panel.getByLabel("Disposition justification").fill("Repeated SSH failures followed by a matching login for the same account.");
+    await panel.getByLabel("Escalation hand-off note").fill("Handed off to the synthetic host owner for session verification.");
     await button(panel, "Save draft").click();
     await button(panel, "Submit for review").click();
     await panel.getByText("Awaiting Review", { exact: true }).waitFor();
@@ -69,6 +74,8 @@ async function main() {
     await reviewer.getByRole("button", { name: /^Review queue/ }).click();
     await reviewer.getByRole("button", { name: asset }).first().click();
     const review = openPanel(reviewer);
+    await review.getByText("Investigation outcome").waitFor();
+    await review.getByText("Possible compromise — escalate").first().waitFor();
     await review.getByText("The analyst reviewed the evidence and verified the scope.", { exact: true }).waitFor();
     await review.getByLabel("Reason").fill("Verified evidence for the same account and endpoint.");
     await button(review, "Approve draft").click();
@@ -77,9 +84,12 @@ async function main() {
     await button(review, "Close & resolve").click();
     await reviewer.getByRole("button", { name: /^Cases\s+\d/ }).click();
     await button(reviewer, "Case history").click();
+    await reviewer.getByLabel("Priority", { exact: true }).selectOption("Critical");
     await reviewer.getByRole("button", { name: new RegExp(fixture.endpoint_name + ".*Resolved") }).first().waitFor();
     const confirmed = await reviewer.request.get(origin + "/api/siege/cases/" + fixture.id);
-    assert.equal((await confirmed.json()).status, "Resolved");
+    const confirmedJson = await confirmed.json();
+    assert.equal(confirmedJson.status, "Resolved");
+    assert.equal(confirmedJson.disposition, "possible_compromise");
     assert.deepEqual(errors, []);
     console.log("Fortress rendered, edited draft persisted, two-person review completed and case archived.");
   } finally {

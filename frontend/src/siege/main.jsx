@@ -17,6 +17,38 @@ const shortId = (value) => value.slice(0, 8);
 const slug = (value) => String(value || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const statusBadgeClass = (value) => "badge status status-" + slug(value);
 
+const DISPOSITIONS = [
+  {id: "suspected_attempt", label: "Suspected attack attempt", help: "Evidence suggests an attempt, without establishing compromise."},
+  {id: "possible_compromise", label: "Possible compromise — escalate", help: "Evidence warrants further investigation; compromise is not confirmed."},
+  {id: "benign_activity", label: "Authorised / benign activity", help: "Analyst has a documented legitimate explanation."},
+  {id: "false_positive", label: "False positive", help: "The detection does not represent malicious activity (not merely a failed attempt)."},
+  {id: "insufficient_evidence", label: "Insufficient evidence", help: "Available information cannot support a stronger conclusion."},
+];
+
+const COVERAGE_LABELS = {
+  not_checked: "Not checked",
+  checking: "Checking context…",
+  indexed_window: "Indexed window checked",
+  partial: "Partial coverage",
+  unavailable: "Source unavailable",
+  identity_missing: "Identity missing",
+  fixture: "Synthetic fixture",
+};
+
+const QUEUE_PAGE_SIZE = 25;
+const DEFAULT_FILTERS = {priority: "", status: "", endpoint: "", ownership: "", sort: "recent"};
+const coverageLabel = (value) => COVERAGE_LABELS[value] || String(value || "Not checked").replaceAll("_", " ");
+const shortCoverageLabel = (value) => ({
+  not_checked: "Not checked",
+  checking: "Checking…",
+  indexed_window: "Checked",
+  partial: "Partial",
+  unavailable: "Unavailable",
+  identity_missing: "No identity",
+  fixture: "Fixture",
+})[value] || "Not checked";
+const isIncompleteCoverage = (state) => ["not_checked", "partial", "unavailable", "identity_missing"].includes(state);
+
 function Icon({name, size = 16, className}) {
   const props = {
     width: size,
@@ -88,6 +120,10 @@ function App() {
   const [selected, setSelected] = useState(null);
   const [view, setView] = useState(null);
   const [mode, setMode] = useState("active");
+  const [queueFilters, setQueueFilters] = useState(DEFAULT_FILTERS);
+  const [queueData, setQueueData] = useState({cases:[], total:0, offset:0, next_offset:null, endpoints:[]});
+  const [queueLoading, setQueueLoading] = useState(false);
+  const [queueError, setQueueError] = useState("");
   const [tab, setTab] = useState("Overview");
   const [paused, setPaused] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
   const [theme, setTheme] = useState("night");
@@ -102,7 +138,7 @@ function App() {
   const [joinToken, setJoinToken] = useState(() => location.hash.slice(1));
   const scene = useRef(null), canvas = useRef(null), labels = useRef(null);
   const frame = useRef({castles:[], cases:[]});
-  const detailRequest = useRef(0), listRequest = useRef(0);
+  const detailRequest = useRef(0), listRequest = useRef(0), queueRequest = useRef(0);
   const selectedId = useRef(null);
   const copyTimer = useRef(null);
 
@@ -196,13 +232,41 @@ function App() {
     } catch(e) {setError(e.message); if(e.status===409&&selectedId.current===id) await loadCase(id);}
     finally {setBusy(false);}
   }
-  async function showList(kind) {
-    setMode(kind);setView("cases");setError("");
-    if(kind==="history") {
-      try {setArchive((await api("/cases?history=true")).cases);} catch(e){setError(e.message);}
+  const loadQueue = useCallback(async (targetMode, filters, offset = 0) => {
+    const token = ++queueRequest.current;
+    setQueueLoading(true);
+    setQueueError("");
+    const params = new URLSearchParams({limit: String(QUEUE_PAGE_SIZE), offset: String(offset), sort: filters.sort || "recent"});
+    if (targetMode === "history") params.set("history", "true");
+    else if (targetMode === "review") params.set("status", "Awaiting Review");
+    else if (filters.status) params.set("status", filters.status);
+    if (filters.priority) params.set("priority", filters.priority);
+    if (filters.endpoint) params.set("endpoint", filters.endpoint);
+    if (filters.ownership) params.set("ownership", filters.ownership);
+    try {
+      const result = await api("/cases?" + params.toString());
+      if (queueRequest.current === token) setQueueData(result);
+    } catch (e) {
+      if (queueRequest.current === token) setQueueError(e.message);
+    } finally {
+      if (queueRequest.current === token) setQueueLoading(false);
     }
+  }, []);
+  async function showList(kind) {
+    setMode(kind);
+    setView("cases");
+    setError("");
+    await loadQueue(kind, queueFilters, 0);
   }
-  const [archive,setArchive] = useState([]);
+  function updateQueueFilter(key, value) {
+    const next = {...queueFilters, [key]: value};
+    setQueueFilters(next);
+    loadQueue(mode, next, 0);
+  }
+  function resetQueueFilters() {
+    setQueueFilters(DEFAULT_FILTERS);
+    loadQueue(mode, DEFAULT_FILTERS, 0);
+  }
   async function team() {
     setView("team"); setInvite(""); setCopied(false); setError("");
     if (copyTimer.current) clearTimeout(copyTimer.current);
@@ -245,7 +309,7 @@ function App() {
     setBusy(true); setError("");
     try {
       await api("/demo/" + id + "/delete", {});
-      setArchive(list => list.filter(c => c.id !== id));
+      setQueueData(q => ({...q, cases: q.cases.filter(c => c.id !== id), total: Math.max(0, q.total - 1)}));
       setRemoved(list => list.filter(c => c.id !== id));
       if (selectedId.current === id) closeCase();
       await refresh();
@@ -256,10 +320,11 @@ function App() {
     setBusy(true); setError("");
     try {
       await api("/demo/clear", {});
-      setArchive(list => list.filter(c => !c.synthetic));
+      setQueueData(q => ({...q, cases: q.cases.filter(c => !c.synthetic)}));
       setRemoved(list => list.filter(c => !c.synthetic));
       if (selected?.synthetic) closeCase();
       await refresh();
+      if (view === "cases") await loadQueue(mode, queueFilters, 0);
     } catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
@@ -270,17 +335,25 @@ function App() {
   }
   async function logout() {
     try {
-      await api("/logout",{}); listRequest.current++; closeCase(); setSession(null); setView(null); setInvite(""); setCopied(false); setAgents([]); setMembers([]);
-      setArchive([]); setRemoved([]); setSnapshot({endpoints:[],cases:[]});
+      await api("/logout",{}); listRequest.current++; queueRequest.current++; closeCase(); setSession(null); setView(null); setInvite(""); setCopied(false); setAgents([]); setMembers([]);
+      setQueueData({cases:[],total:0,offset:0,next_offset:null,endpoints:[]}); setQueueFilters(DEFAULT_FILTERS); setQueueError("");
+      setRemoved([]); setSnapshot({endpoints:[],cases:[]});
       if (copyTimer.current) clearTimeout(copyTimer.current);
     } catch(e){setError(e.message);}
   }
   const reviews=snapshot.cases.filter(c=>c.status==="Awaiting Review");
-  const list=mode==="history"?archive:mode==="review"?reviews:snapshot.cases;
   const owner=selected?.owner_id===session?.id;
   const canEdit=owner&&["In Investigation","Needs Revision"].includes(selected?.status);
   const canReview=session&&["admin","reviewer"].includes(session.role)&&!owner;
   const draft=["Awaiting Review","Approved","Resolved"].includes(selected?.status)?selected?.submitted:selected?.draft;
+  const dispValue=edited?.disposition??draft?.disposition??"";
+  const dispReason=edited?.disposition_reason??draft?.disposition_reason??"";
+  const dispHandoff=edited?.handoff_note??draft?.handoff_note??"";
+  const dispHelp=DISPOSITIONS.find(d=>d.id===dispValue)?.help||"";
+  const showOutcome=Boolean(selected&&["Awaiting Review","Approved","Resolved"].includes(selected.status));
+  const queueEndpoints=snapshot.endpoints.length?snapshot.endpoints:queueData.endpoints;
+  const queueStart=queueData.total===0?0:queueData.offset+1;
+  const queueEnd=Math.min(queueData.total,queueData.offset+queueData.cases.length);
   const editField=(field,index,value)=>{
     const values=edited?.[field]||draft[field].map(item=>item.text??item);
     setEdited({...edited,[field]:values.map((item,i)=>i===index?value:item)});
@@ -325,31 +398,69 @@ function App() {
     {session&&snapshot.endpoints.length===0&&!selected&&<section className="empty glass"><strong>No fortresses selected</strong><p className="muted">Choose a monitored endpoint in Team &amp; setup.</p></section>}
     {session&&error&&!selected&&!view&&<p className="floating-error glass" role="alert">{error}</p>}
     {session&&selected&&<aside className="panel glass" aria-label="Case investigation">
-      <div className="panel-head"><div className="panel-head-info"><div className="badge-group"><span className={"badge "+selected.priority.toLowerCase()}>{selected.priority}</span><span className={statusBadgeClass(selected.status)}>{selected.status}</span>{selected.synthetic&&<span className="badge demo">Demo</span>}</div>
+      <div className="panel-head"><div className="panel-head-info"><div className="badge-group"><span className={"badge "+selected.priority.toLowerCase()}>{selected.priority}</span><span className={statusBadgeClass(selected.status)}>{selected.status}</span>{selected.synthetic&&<span className="badge demo">Demo</span>}{isIncompleteCoverage(selected.context_state)&&<span className="badge warning">{selected.context_state==="checking"?"Checking context…":"Incomplete coverage"}</span>}{selected.context_state==="checking"&&!isIncompleteCoverage(selected.context_state)&&<span className="badge status status-new">Checking context…</span>}{selected.draft_stale&&<span className="badge warning">Draft stale</span>}</div>
         <h1>{selected.endpoint_name}</h1><p className="meta-line">SSH brute force · <span className="mono">{shortId(selected.id)}</span></p></div>
         <button className="icon" aria-label="Close case panel" onClick={closeCase}><Icon name="close" size={16}/></button></div>
       <div className="tabs" aria-label="Case sections">{["Overview","Evidence","Timeline"].map(t=><button key={t} aria-pressed={tab===t} onClick={()=>setTab(t)}>{t}</button>)}</div>
       <div className="panel-body">
         {error&&<p className="error" role="alert">{error}</p>}
         {tab==="Overview"&&<>
-          <section className="card"><h2>Why this case opened</h2><p>Wazuh correlated SSH brute-force activity on this endpoint.</p>
+          {selected.draft_stale&&<p className="notice warning" role="status"><strong>Draft outdated:</strong> New evidence or coverage arrived after this draft was generated. {canEdit?"Regenerate with Investigate with AI before submitting.":canReview&&selected.status==="Awaiting Review"?"Request changes so the analyst submits an updated draft.":"An updated draft is required before approval."}</p>}
+          <section className="card"><h2>Why this case opened</h2><p>{selected.priority_reason}.</p>
             <dl>
               <div><dt>Wazuh severity</dt><dd>{selected.wazuh_severity} · <span className="mono">L{selected.level}</span></dd></div>
+              <div><dt>Fortress priority</dt><dd>{selected.priority}</dd></div>
               <div><dt>Source / account</dt><dd><span className="mono">{selected.source_ip||"Unknown"}</span> / {selected.account||"Unknown"}</dd></div>
-              <div><dt>Failure records</dt><dd className="mono">{selected.failures}</dd></div>
+              <div><dt>Owner</dt><dd>{selected.owner||"Unassigned"}</dd></div>
+              <div className="span-2"><dt>Observed window</dt><dd className="mono">{clock(selected.first)} → {clock(selected.last)}</dd></div>
               <div><dt>Correlation alerts</dt><dd className="mono">{selected.detections}</dd></div>
+              <div><dt>Auth context</dt><dd>{["not_checked","identity_missing"].includes(selected.coverage)?coverageLabel(selected.coverage):<span className="mono">{selected.failures} failed · {selected.successes} succeeded</span>}</dd></div>
+              <div><dt>Coverage</dt><dd>{coverageLabel(selected.context_state)}</dd></div>
+              <div><dt>Post-login activity</dt><dd>Not checked</dd></div>
+              <div><dt>Last context check</dt><dd className="mono">{selected.context_checked?clock(selected.context_checked):"Not checked"}</dd></div>
+              {selected.context_attempted&&selected.context_attempted!==selected.context_checked&&<div><dt>Last attempt</dt><dd className="mono">{clock(selected.context_attempted)}</dd></div>}
             </dl>
-            <p className="meta-line">Owner: {selected.owner||"Unassigned"} · <span className="mono">{clock(selected.last)}</span></p>
+            <p className="meta-line">Counts reflect returned indexed coverage only, not total network activity.</p>
           </section>
           {selected.status==="New"&&session.role!=="reviewer"&&<button className="primary full-btn" disabled={busy} onClick={()=>perform("claim")}>Claim case</button>}
           {canEdit&&<div className="actions"><button className="primary" disabled={busy||selected.draft_pending||edited!==null} onClick={()=>perform("investigate")}>{selected.draft_pending?"Drafting…":"Investigate with AI"}</button><button disabled={busy||selected.draft_pending||edited!==null} onClick={()=>perform("refresh")}>Refresh evidence</button></div>}
+          {!draft&&selected.preliminary&&<section className="card"><h2>{selected.preliminary.assessment}</h2><small className="meta-line">Preliminary assessment · Offline playbook · <span className="mono">v{selected.preliminary.playbook_version}</span> · Read-only</small>
+            <p>{selected.preliminary.summary}</p>
+            <h3>Observations</h3>{selected.preliminary.observations.map((item,i)=><div key={i} className="draft-item"><p>{item.text}</p>{item.citations?.length>0&&cite(item.citations)}</div>)}
+            <h3>Recommended next step</h3>{selected.preliminary.recommendations.map((item,i)=><div key={i} className="draft-item"><p>{item.text}</p>{item.citations?.length>0&&cite(item.citations)}</div>)}
+            <h3>Limits</h3>{selected.preliminary.limitations.map((item,i)=><div key={i} className="draft-item"><p>{item}</p></div>)}
+          </section>}
+          {showOutcome&&<section className="card outcome-card"><h2>Investigation outcome</h2>
+            <div className="badge-group"><span className={"badge outcome"+(selected.disposition?"":" demo")}>{selected.disposition_label||"Not recorded (legacy case)"}</span></div>
+            {selected.disposition_reason&&<p>{selected.disposition_reason}</p>}
+            {selected.handoff_note&&<p className="meta-line"><strong>Hand-off note:</strong> {selected.handoff_note}</p>}
+            {selected.disposition==="possible_compromise"&&<p className="notice warning" role="note">Resolution records completed review only; it does not confirm containment or remediation.</p>}
+            <p className="meta-line">Analyst: {selected.owner||"Unknown"} · Reviewer: {selected.reviewer||"Pending"}</p>
+          </section>}
           {draft&&<section className="card"><h2>{draft.assessment}</h2><small className="meta-line">{draft.source==="nemotron"?"Nemotron assisted":"Offline playbook"} · <span className="mono">v{draft.playbook_version}</span></small>
             {canEdit?<label>Draft summary<textarea value={edited?.summary??draft.summary} maxLength={1000} onChange={e=>setEdited({...edited,summary:e.target.value})}/></label>:<p>{draft.summary}</p>}
             {draft.ai_summary&&<p className="muted">AI wording: {draft.ai_summary}</p>}
             <h3>Observations</h3>{draftItems("observations")}
             <h3>Recommended next step</h3>{draftItems("recommendations")}
             <h3>Limits</h3>{draftItems("limitations")}
-            {canEdit&&<div className="actions"><button disabled={busy||edited===null} onClick={()=>perform("save",{summary:draft.summary,...edited})}>Save draft</button><button className="primary" disabled={busy||edited!==null||selected.draft_pending} onClick={()=>perform("submit")}>Submit for review</button></div>}
+            {canEdit&&<div className="disposition-box">
+              <h3>Case disposition</h3>
+              <div className="field-group">
+                <label htmlFor="case-disposition">Disposition</label>
+                <select id="case-disposition" value={dispValue} onChange={e=>setEdited({...edited,disposition:e.target.value})}>
+                  <option value="">Select disposition…</option>
+                  {DISPOSITIONS.map(d=><option key={d.id} value={d.id}>{d.label}</option>)}
+                </select>
+              </div>
+              {dispHelp&&<p className="meta-line">{dispHelp}</p>}
+              <label>Disposition justification<textarea value={dispReason} maxLength={1200} placeholder="Cite observed evidence supporting this conclusion…" onChange={e=>setEdited({...edited,disposition_reason:e.target.value})}/></label>
+              {dispValue==="possible_compromise"&&<>
+                <p className="notice warning" role="note">Closing a case in Fortress does not contain or remediate the host. Record who owns follow-up escalation.</p>
+                <label>Escalation hand-off note<textarea value={dispHandoff} maxLength={1200} placeholder="Escalation owner, ticket, or next verification step…" onChange={e=>setEdited({...edited,handoff_note:e.target.value})}/></label>
+              </>}
+              <div className="actions"><button disabled={busy||edited===null} onClick={()=>perform("save",{summary:draft.summary,...edited})}>Save draft</button><button className="primary" disabled={busy||edited!==null||selected.draft_pending} onClick={()=>perform("submit")}>Submit for review</button></div>
+              {edited!==null&&<p className="meta-line">Save draft changes before submitting for review.</p>}
+            </div>}
           </section>}
           {canReview&&["Awaiting Review","Approved"].includes(selected.status)&&<section className="card"><h2>Reviewer decision</h2>
             <label>Reason<textarea value={reason} maxLength={1200} onChange={e=>setReason(e.target.value)}/></label>
@@ -359,7 +470,7 @@ function App() {
           </section>}
           {session.role==="admin"&&selected.synthetic&&<div className="actions"><button className="danger" disabled={busy} onClick={()=>deleteDemoCase(selected.id)}>Delete demo case</button></div>}
         </>}
-        {tab==="Evidence"&&<><p className="muted">Coverage: {selected.coverage.replaceAll("_"," ")}. Source records remain in Wazuh.</p>{selected.evidence.map(e=><article id={"evidence-"+e.id} key={e.id} className={"card "+(evidenceId===e.id?"highlight":"")}><h3>{e.kind} · <span className="mono">{shortId(e.id)}</span></h3><p className="meta-line"><span className="mono">{clock(e.at)}</span> · Rule <span className="mono">{e.rule}</span> · <span className="mono">L{e.level}</span></p><small className="mono evidence-path">{e.index} / {e.document}</small></article>)}</>}
+        {tab==="Evidence"&&<><p className="muted">Coverage: {coverageLabel(selected.context_state)}. Source records remain in Wazuh.</p>{selected.evidence.map(e=><article id={"evidence-"+e.id} key={e.id} className={"card "+(evidenceId===e.id?"highlight":"")}><h3>{e.kind} · <span className="mono">{shortId(e.id)}</span></h3><p className="meta-line"><span className="mono">{clock(e.at)}</span> · Rule <span className="mono">{e.rule}</span> · <span className="mono">L{e.level}</span></p><small className="mono evidence-path">{e.index} / {e.document}</small></article>)}</>}
         {tab==="Timeline"&&<>{selected.activity.map((a,i)=><article className="card" key={i}><h3>{a.action}</h3><p className="meta-line">{a.actor} · <span className="mono">{clock(a.at)}</span></p>{a.detail.reason&&<p>{a.detail.reason}</p>}{a.detail.revision&&<p>{a.detail.revision.summary}</p>}</article>)}
           {selected.status!=="Resolved"&&<form onSubmit={e=>{e.preventDefault();perform("comment",{reason});}}><label>Comment<textarea value={reason} maxLength={1200} onChange={e=>setReason(e.target.value)} required/></label><button disabled={busy||!reason.trim()}>Add comment</button></form>}</>}
       </div>
@@ -368,13 +479,30 @@ function App() {
       <div className="dialog-head"><h1>{view==="cases"?"Cases":"Team & setup"}</h1><button className="icon" aria-label="Close list" onClick={()=>setView(null)}><Icon name="close" size={16}/></button></div>
       {error&&<p className="error" role="alert">{error}</p>}
       {view==="cases"?<><div className="tabs">{[["active","Active cases"],["review","Awaiting review"],["history","Case history"]].map(([key,label])=><button key={key} aria-pressed={mode===key} onClick={()=>showList(key)}>{label}</button>)}</div>
-      <div className="case-list">
-        {list.length===0&&<p className="muted empty-list">No cases in this list.</p>}
-        {list.map(c=><button className="case-row" key={c.id} onClick={()=>openCase(c.id)}>
-          <span className="case-row-main"><strong>{c.endpoint_name}</strong><small className="mono">{shortId(c.id)}</small></span>
-          <span className="badge-group">{c.synthetic&&<span className="badge demo">Demo</span>}<span className={"badge "+c.priority.toLowerCase()}>{c.priority}</span><span className={statusBadgeClass(c.status)}>{c.status}</span></span>
+      <div className="queue-controls" aria-label="Filter and sort cases">
+        <div className="queue-field"><label htmlFor="q-priority">Priority</label><select id="q-priority" value={queueFilters.priority} onChange={e=>updateQueueFilter("priority",e.target.value)}><option value="">All</option><option value="Critical">Critical</option><option value="High">High</option></select></div>
+        {mode==="active"&&<div className="queue-field"><label htmlFor="q-status">Status</label><select id="q-status" value={queueFilters.status} onChange={e=>updateQueueFilter("status",e.target.value)}><option value="">All active</option>{["New","In Investigation","Awaiting Review","Approved","Needs Revision"].map(s=><option key={s} value={s}>{s}</option>)}</select></div>}
+        <div className="queue-field"><label htmlFor="q-endpoint">Endpoint</label><select id="q-endpoint" value={queueFilters.endpoint} onChange={e=>updateQueueFilter("endpoint",e.target.value)}><option value="">All</option>{queueEndpoints.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select></div>
+        <div className="queue-field"><label htmlFor="q-owner">Owner</label><select id="q-owner" value={queueFilters.ownership} onChange={e=>updateQueueFilter("ownership",e.target.value)}><option value="">All</option><option value="unassigned">Unassigned</option><option value="assigned">Assigned</option><option value="mine">Mine</option></select></div>
+        <div className="queue-field"><label htmlFor="q-sort">Sort</label><select id="q-sort" value={queueFilters.sort} onChange={e=>updateQueueFilter("sort",e.target.value)}><option value="recent">Most recent</option><option value="priority">Highest priority</option></select></div>
+        <button type="button" className="queue-reset" onClick={resetQueueFilters}>Reset</button>
+      </div>
+      {queueError&&<div className="error" role="alert">{queueError} <button type="button" onClick={()=>loadQueue(mode,queueFilters,queueData.offset)}>Retry</button></div>}
+      <div className="case-list" aria-busy={queueLoading}>
+        {queueLoading&&queueData.cases.length===0&&<p className="muted empty-list">Loading cases…</p>}
+        {!queueLoading&&!queueError&&queueData.cases.length===0&&<p className="muted empty-list">No cases match these filters.</p>}
+        {queueData.cases.map(c=><button className="case-row" key={c.id} onClick={()=>openCase(c.id)}>
+          <span className="case-row-main"><strong>{c.endpoint_name}</strong><small><span className="mono">{shortId(c.id)}</span> · {c.owner||"Unassigned"}</small></span>
+          <span className="badge-group">{c.synthetic&&<span className="badge demo">Demo</span>}<span className={"badge "+c.priority.toLowerCase()}>{c.priority}</span><span className={statusBadgeClass(c.status)}>{c.status}</span><span className={"badge "+(isIncompleteCoverage(c.context_state)?"warning":"neutral")}>{shortCoverageLabel(c.context_state)}</span>{mode==="history"&&<span className={"badge outcome"+(c.disposition?"":" demo")}>{c.disposition_label||"Not recorded (legacy case)"}</span>}</span>
           <small className="case-time mono">{clock(c.last)}</small>
         </button>)}
+      </div>
+      <div className="queue-footer">
+        <span className="meta-line mono">{queueData.total===0?"0 cases":`${queueStart}–${queueEnd} of ${queueData.total}`}</span>
+        <div className="actions">
+          <button type="button" disabled={queueLoading||queueData.offset===0} onClick={()=>loadQueue(mode,queueFilters,Math.max(0,queueData.offset-QUEUE_PAGE_SIZE))}>Previous</button>
+          <button type="button" disabled={queueLoading||queueData.next_offset===null} onClick={()=>loadQueue(mode,queueFilters,queueData.next_offset)}>Next</button>
+        </div>
       </div></>:<>
       <section className="setup-section">
         <h2>Invitations</h2>
