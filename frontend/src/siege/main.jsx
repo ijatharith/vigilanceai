@@ -1,10 +1,12 @@
 import React, {useCallback, useEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
 import {createScene} from "./scene";
-import {actionSound, createSound, draftReady, soundEvents} from "./sound";
+import {actionSound, createSound, draftReady} from "./sound";
+import {caseEvents, createNotifier, dueReminders, shouldNotify, tabTitle, toastText} from "./alerts";
 import "./siege.css";
 
 const sound = createSound();
+const notifier = createNotifier();
 
 async function api(path, data) {
   const res = await fetch("/api/siege" + path, data === undefined ? {} : {
@@ -92,6 +94,10 @@ function Icon({name, size = 16, className}) {
       return <svg {...props}><polyline points="4.5 12.5 9.5 17.5 19.5 6.5"/></svg>;
     case "sound":
       return <svg {...props}><polygon points="4 9.5 8 9.5 13 5 13 19 8 14.5 4 14.5 4 9.5"/><path d="M16.2 9a4.2 4.2 0 0 1 0 6"/><path d="M18.8 6.4a8 8 0 0 1 0 11.2"/></svg>;
+    case "bell":
+      return <svg {...props}><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15L6 16Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>;
+    case "bell-off":
+      return <svg {...props}><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15L6 16Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/><line x1="4" y1="3.5" x2="20" y2="20.5"/></svg>;
     case "mute":
       return <svg {...props}><polygon points="4 9.5 8 9.5 13 5 13 19 8 14.5 4 14.5 4 9.5"/><line x1="16.5" y1="9.5" x2="21.5" y2="14.5"/><line x1="21.5" y1="9.5" x2="16.5" y2="14.5"/></svg>;
     default:
@@ -142,6 +148,9 @@ function App() {
   const [theme, setTheme] = useState("night");
   const [muted, setMutedState] = useState(() => sound.muted());
   const sessionRef = useRef(null), lastCases = useRef(null), draftWaiting = useRef(null);
+  const [toasts, setToasts] = useState([]);
+  const [notifyUi, setNotifyUi] = useState(() => ({enabled: notifier.enabled(), permission: notifier.permission()}));
+  const reminderSeen = useRef(new Map()), reminderBaseline = useRef(true), toastId = useRef(0), announceRef = useRef(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [invite, setInvite] = useState(null);
@@ -188,8 +197,14 @@ function App() {
     try {
       const [next, health] = await Promise.all([api("/cases"), api("/health")]);
       if (listRequest.current === id) {setSnapshot(next); setStatus(health.monitor);
-        for (const name of soundEvents(lastCases.current, next.cases || [], sessionRef.current)) sound.play(name);
-        lastCases.current = next.cases || [];}
+        const me = sessionRef.current, cases = next.cases || [], byKind = new Map();
+        for (const event of caseEvents(lastCases.current, cases, me)) if (!byKind.has(event.sound)) byKind.set(event.sound, event.case);
+        for (const [kind, item] of byKind) announceRef.current?.(kind, {case: item}, {notify: true, openId: item.id});
+        lastCases.current = cases;
+        const due = dueReminders(cases, Date.now(), me, reminderSeen.current, {baseline: reminderBaseline.current});
+        reminderBaseline.current = false;
+        if (due.length === 1) announceRef.current?.("reminder", {case: due[0].case, minutes: due[0].minutes}, {notify: true, openId: due[0].case.id});
+        else if (due.length > 1) announceRef.current?.("reminder", {cases: due.map(d => d.case)}, {notify: true});}
     } catch(e) {
       if (listRequest.current !== id) return;
       if(e.status === 401) {setSession(null); setSnapshot({endpoints:[],cases:[]}); setRemoved([]); setSelected(null); setView(null);}
@@ -204,19 +219,38 @@ function App() {
       return data;
     } catch(e) {if(token === detailRequest.current) setError(e.message);}
   }, []);
-  useEffect(() => { sessionRef.current = session; lastCases.current = null; }, [session]);
+  useEffect(() => { sessionRef.current = session; lastCases.current = null; reminderSeen.current = new Map(); reminderBaseline.current = true; setToasts([]); }, [session]);
+  useEffect(() => { document.title = session ? tabTitle(snapshot.cases, session) : "Vigilance Fortress"; }, [snapshot, session]);
+  function announce(kind, detail = {}, {notify = false, openId} = {}) {
+    const involved = detail.cases || (detail.case ? [detail.case] : []);
+    sound.play(kind === "reminder" ? (involved.some(c => c.priority === "Critical") ? "dragon" : "horn") : kind);
+    const text = toastText(kind, detail);
+    if (!text) return;
+    const id = ++toastId.current;
+    setToasts(list => [...list, {id, text}].slice(-3));
+    setTimeout(() => setToasts(list => list.filter(t => t.id !== id)), 4000);
+    if (notify && shouldNotify({enabled: notifier.enabled(), permission: notifier.permission(), hidden: document.hidden, focused: document.hasFocus()}))
+      notifier.notify("Vigilance Fortress", text, openId ? () => openCase(openId) : undefined);
+  }
+  announceRef.current = announce;
+  async function toggleNotify() {
+    let permission = notifier.permission();
+    if (permission === "default") { permission = await notifier.request(); if (permission === "granted") notifier.setEnabled(true); }
+    else if (permission === "granted") notifier.setEnabled(!notifier.enabled());
+    setNotifyUi({enabled: notifier.enabled(), permission: notifier.permission()});
+  }
   useEffect(() => {
-    if (draftReady(draftWaiting.current, selected)) {draftWaiting.current = null; sound.play("chime");}
+    if (draftReady(draftWaiting.current, selected)) {draftWaiting.current = null; announce("chime", {case: selected}, {notify: true, openId: selected.id});}
   }, [selected]);
   useEffect(() => {
     if(!session) return;
     refresh();
-    const timer = setInterval(refresh, 5000);
+    const timer = setInterval(refresh, 1500);
     return () => clearInterval(timer);
   }, [session,refresh]);
   useEffect(() => {
     if(!selected?.id || !session) return;
-    const timer = setInterval(() => {if(edited === null && !busy) loadCase(selected.id);}, selected.draft_pending ? 850 : 5000);
+    const timer = setInterval(() => {if(edited === null && !busy) loadCase(selected.id);}, selected.draft_pending ? 850 : 1500);
     return () => clearInterval(timer);
   }, [selected?.id,selected?.draft_pending,edited,busy,session,loadCase]);
   useEffect(() => {
@@ -249,7 +283,7 @@ function App() {
     detailRequest.current++;
     try {
       const result = await api(`/cases/${id}/${action}`, {version:previous,...payload});
-      const effect = actionSound(action, payload); if (effect) sound.play(effect);
+      const effect = actionSound(action, payload); if (effect) announce(effect, {action, case: selected});
       if (action === "investigate") draftWaiting.current = id;
       if (action === "resolve") {
         setRemoved(list=>[...list,result]); setTimeout(()=>setRemoved(list=>list.filter(c=>c.id!==id)),1400);
@@ -455,6 +489,8 @@ function App() {
         <button className="icon" aria-label={paused?"Resume motion":"Pause motion"} aria-pressed={paused} onClick={()=>setPaused(!paused)}><Icon name={paused?"play":"pause"} size={16}/></button>
         <button className="icon" aria-label="Change lighting" onClick={()=>setTheme(theme==="night"?"dusk":"night")}><Icon name={theme==="night"?"moon":"sun"} size={16}/></button>
         <button className="icon" aria-label={muted?"Turn sound on":"Mute sound"} aria-pressed={muted} onClick={()=>{sound.setMuted(!muted); setMutedState(!muted);}}><Icon name={muted?"mute":"sound"} size={16}/></button>
+        {notifier.supported()&&(()=>{const on=notifyUi.enabled&&notifyUi.permission==="granted", blocked=notifyUi.permission==="denied";
+          return <button className="icon" aria-label={on?"Turn off notifications":"Turn on notifications"} aria-pressed={on} disabled={blocked} title={blocked?"Blocked in browser settings":undefined} onClick={toggleNotify}><Icon name={on?"bell":"bell-off"} size={16}/></button>;})()}
         <button className="icon" aria-label="Reset camera" onClick={()=>scene.current.reset()}><Icon name="reset" size={16}/></button>
         <button onClick={logout} title={session.name+" · "+session.role}>Sign out</button>
       </nav></>}
@@ -681,6 +717,8 @@ function App() {
       </section>
       </>}
     </section></div>}
+    <div className={"toasts"+(selected||view?" beside-panel":"")} role="status" aria-live="polite">{toasts.map(t=>{const at=t.text.indexOf(" — ");
+      return <p key={t.id} className="toast glass">{at>0?<><strong>{t.text.slice(0,at)}</strong> — {t.text.slice(at+3)}</>:t.text}</p>;})}</div>
   </>;
 }
 
