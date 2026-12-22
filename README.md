@@ -1,119 +1,95 @@
-# Vigilance AI
+# Vigilance Fortress
 
-Vigilance is a local-first, AI-assisted security operations platform built around Wazuh. It collects and preserves Wazuh alerts, runs evidence-grounded specialist investigations, gives analysts a clear case workflow, and sends only explicitly approved response requests to n8n.
+Vigilance Fortress is a read-only, evidence-linked SSH brute-force investigation workspace layered over an existing Wazuh SIEM deployment (FYP 1 - `BICS 4321`, Project ID `18023D`).
 
-## What runs
+It separates intrusion detection (kept in Wazuh) from case investigation, context verification, and independent human review.
 
-One Docker Compose project starts:
+## Team and Course
 
-- `frontend`: React analyst dashboard at `http://localhost:8080`
-- `backend`: FastAPI policy and integration API at `http://localhost:8000/docs`
-- `postgres`: one PostgreSQL server for Vigilance, the isolated `agents` schema, and n8n's own database
-- `agents-api`: authenticated investigation API
-- `agents-worker`: durable LangGraph investigation worker
-- `n8n`: approval-gated response workflow at `http://localhost:5678`
-- `wazuh.manager`: endpoint enrollment, analysis, rules and manager API
-- `wazuh.indexer`: alert, vulnerability and inventory storage
-- `wazuh.dashboard`: native Wazuh interface at `https://localhost:8443`
+- **Project ID:** `18023D`
+- **Course:** `BICS 4321` (BCS FYP 1, Semester 1 2026/2027) - System Development
+- **Members:**
+  - Majdi Ahmadi Bin Mohd Zohdi (`2417185`)
+  - Muhammad Izzat Harith Bin Rosli (`2411761`)
+- **Supervisor:** Assoc. Prof. Ts. Dr. Hafizah Binti Mansor
+- **Institution:** Department of Computer Science, Kulliyyah of Information and Communication Technology (KICT), International Islamic University Malaysia (IIUM)
 
-The Wazuh manager API is available to the host at `https://localhost:55200`. Port
-`55200` avoids a Windows reserved-port range on this workstation; services inside
-Docker continue to use Wazuh's standard port `55000`.
+## Key Capabilities (FYP 1)
 
-Wazuh is correctly split into manager, indexer and dashboard containers. They are separate products with different storage and runtime responsibilities, so combining them would make upgrades and failure recovery harder.
+- **Read-only Wazuh integration:** Polls Wazuh Manager for eligible enrolled Linux OpenSSH endpoints (up to 4 active slots) and queries Wazuh Indexer through a private SSH tunnel without altering source alerts.
+- **Deduplication and case grouping:** Normalizes and deduplicates detections globally (`siege_detection_ids`) and groups related SSH brute-force records within a 15-minute overlap window using endpoint, source IP, and account identity.
+- **Contextual escalation:** Preserves original Wazuh rule severity while computing a separate Fortress investigation priority. Linked authentication success after failure (including Rule `40112`, Level 12) escalates the case from High (Ogre) to Critical (Dragon).
+- **Deterministic playbook with optional sanitized AI:** An offline SSH brute-force playbook produces the structured assessment, observations, evidence references, and limitations. Optional NVIDIA NIM (`nvidia/nemotron-3.5-lightning-30b-a3b`) wording and advisory disposition/hand-off suggestions run strictly outside the decision path and receive only sanitized counts, timing offsets, rule IDs, coverage state, and limitations (no IPs, usernames, hostnames, or raw logs).
+- **Independent two-person review:** Enforces role and identity separation (`admin`, `analyst`, `reviewer`). Owners and draft authors cannot self-approve or resolve their own cases, and stale evidence versions block submission and approval.
+- **Operational awareness and admin setup:** Supports username/password sign-in (`scrypt`), invite-only onboarding, Admin Activity Log, Known Machines (`/known`) labeling, `"Is it still happening?"` attempt-rate indicator, Rule `40112` guide, case deletion with audit trail, and an admin-configured Wazuh Dashboard shortcut link with non-secret note.
+- **10-table PostgreSQL schema:** `siege_members`, `siege_tokens`, `siege_auth_events`, `siege_known_sources`, `siege_endpoints`, `siege_monitor`, `siege_cases`, `siege_evidence`, `siege_detection_ids`, and `siege_activity`.
 
-## Start
+## Deployment (`compose.siege.yaml`)
 
-Requirements: Docker Desktop with at least 8 GB RAM and 50 GB free disk. Wazuh also requires `vm.max_map_count=262144` in the Docker/WSL2 Linux kernel.
+Vigilance Fortress runs as four isolated Docker Compose services on the application VM, exposed privately over Tailscale HTTPS:
 
-1. Copy `.env.example` to `.env`.
-2. Replace every `CHANGE_ME` value with a long random secret.
-3. Keep `N8N_DRY_RUN=true` until real response adapters and organizational approval are ready.
-4. Start the platform:
+- `frontend` - Nginx + React/Canvas pixel-art Fortress interface
+- `backend` - FastAPI API, collector, deterministic playbook, and review workflow
+- `postgres` - PostgreSQL persistent case, evidence, auth, and activity storage
+- `tunnel` - Private SSH tunnel for read-only Wazuh Indexer queries
 
 ```powershell
-docker compose up --build -d
-docker compose ps
+# Validate compose configuration
+docker compose -f compose.siege.yaml config
+
+# Start or rebuild Fortress services
+docker compose -f compose.siege.yaml up --build -d
+docker compose -f compose.siege.yaml ps
 ```
 
-The first start downloads large Wazuh images and generates the internal TLS certificates. It can take several minutes. The Compose health checks show when the services are ready.
-
-`wazuh-certs` is an initialization job rather than a server. After it generates
-or validates the shared certificates, `docker compose ps -a` should show it as
-`Exited (0)`; that is the expected successful state.
-
-Do not expose this development deployment to a network without an identity-aware reverse proxy, trusted certificates, rotated Wazuh demo credentials, and a reviewed retention policy.
-
-## Investigation architecture
-
-All four agents use the same lifecycle: typed request, scoped context, bounded tool registry, provider adapter, evidence validation, PostgreSQL persistence and typed result.
-
-| Agent | Responsibility | Main tools |
-| --- | --- | --- |
-| Orchestrator | Select only the specialists needed and synthesize their results | Delegate Triage, Malware or Hunter; read case evidence and specialist results |
-| Triage | Validate the alert and surrounding identity/session sequence | Wazuh endpoint context, authentication events, sessions and nearby events |
-| Malware | Safely investigate files and indicators | Static metadata, Wazuh indicator search, endpoint vulnerabilities, selective VirusTotal hash lookup |
-| Hunter | Test a bounded cross-host hypothesis | Authentication trends, indicator correlation, event timeline and endpoint inventory |
-
-The worker uses LangGraph for explicit prepare and investigate stages. Specialist reasoning stays in small typed agent classes. Agents are read-only, cannot call n8n, and cannot execute endpoint changes.
-
-### Cloud models
-
-Configure provider API keys only in `.env`. From **Settings > AI models**, an administrator can choose a different provider and model for Orchestrator, Triage, Malware and Hunter, and test structured tool-calling support. The browser receives only `configured: true/false`, never a key.
-
-Supported OpenAI-compatible providers are NVIDIA NIM, DeepSeek, OpenAI and OpenRouter. Offline deterministic mode remains available for a no-cloud demonstration.
-
-### VirusTotal policy
-
-Vigilance never uploads a file to VirusTotal. A hash lookup is permitted only when:
-
-- the case contains a valid MD5, SHA-1 or SHA-256 value;
-- Wazuh or local evidence contains a malware-specific detection, or a high-severity file alert; and
-- the result is not already present in the seven-day PostgreSQL cache.
-
-This reduces false-positive enrichment and protects limited API quotas. VirusTotal results are supporting reputation evidence, not proof that a file is malicious.
-
-## Analyst case lifecycle
-
-The AI job status and the human case status are deliberately separate.
-
-`New -> Triage -> Investigating -> Awaiting review -> Resolved -> Closed`
-
-Resolving or closing a case does not delete or edit the source Wazuh alert. Wazuh retains that event according to its index retention policy; Vigilance retains the analyst's disposition, resolution summary and audit history in PostgreSQL.
-
-## n8n response workflow
-
-The backend owns policy, allowlists, idempotency, approval and audit. n8n is only the executor.
-
-1. An analyst creates a response request from an existing case.
-2. A human approves or rejects it in the website.
-3. The backend sends an approved, allowlisted request to n8n with an internal bearer token.
-4. n8n validates the request and calls the authenticated backend completion endpoint.
-5. The website shows the decision and execution result.
-
-The included workflow supports `document_finding`, `isolate_endpoint`, `block_ip`, `disable_user` and `collect_forensics`, but deliberately blocks live adapters while dry-run mode is enabled. This is a complete safe workflow path, not permission to mutate endpoints without environment-specific controls.
-
-## Repository layout
-
-```text
-backend/                 FastAPI policy and integration service
-frontend/                React analyst dashboard
-agents/vigil-agents/     Multi-agent investigation service and worker
-infra/n8n/               Imported response workflow
-infra/postgres/          Database initialization
-infra/wazuh/             Wazuh TLS, Active Response and testbed configuration
-compose.yaml             Complete local all-in-one deployment
-compose.remote.yaml      Active remote-lab deployment (used by VM101 and infra/soar-deploy.sh)
-docker-compose.yml       Legacy single-host Compose file (kept for reference only; do not use for VM101)
-context.md/              Historical project notes; code and this README are authoritative
-```
+Never commit `.env`, API keys, invite tokens, passwords, or private SSH keys.
 
 ## Verification
 
 ```powershell
-docker compose --env-file .env.example config
-python -m pytest agents/vigil-agents/tests
+# Backend tests (pytest)
+backend\.venv\Scripts\python.exe -m pytest backend/tests -q
+
+# Frontend unit tests (Node test runner)
+node --test frontend/tests/presentation.test.mjs frontend/tests/sound.test.mjs frontend/tests/alerts.test.mjs frontend/tests/activity.test.mjs frontend/tests/ambience.test.mjs frontend/tests/rules.test.mjs
+
+# Frontend production build
 npm --prefix frontend run build
 ```
 
-The Wazuh configuration follows the official single-node Docker layout for version 4.14.10. Review the [Wazuh Docker requirements](https://documentation.wazuh.com/current/deployment-options/docker/wazuh-container.html) before deployment.
+## Repository Layout
+
+### Active FYP 1 (Vigilance Fortress)
+
+```text
+backend/app/siege/       FastAPI endpoints, collector, playbook, and 10-table SQLAlchemy store
+backend/tests/           Backend unit, workflow, security, and regression tests
+frontend/src/siege/      React + Canvas Fortress UI, rules guide, activity, alerts, audio
+frontend/siege.html      Fortress entry page
+frontend/tests/          Frontend unit tests and browser flow tests
+compose.siege.yaml       Active 4-service Vigilance Fortress deployment
+docs/                    Reference docs, screenshots, specs, plans, and archived handoffs
+docs/archive/            Archived root handoff markdown files
+```
+
+### Legacy / FYP 2 Foundation
+
+These directories are preserved in-tree for reference, regression tests, and potential FYP 2 expansion (adaptive SOAR response and multi-agent investigation), and are not part of the active FYP 1 read-only Fortress workflow:
+
+```text
+agents/vigil-agents/     Multi-agent LangGraph investigation service (future FYP 2)
+backend/app/api/         Legacy REST API endpoints
+frontend/src/pages/      Legacy multi-page analyst dashboard
+infra/n8n/               Approval-gated response workflow (dry-run foundation)
+infra/wazuh/             Wazuh TLS, Active Response, and testbed configuration
+infra/postgres/          Legacy database initialization
+compose.yaml             Legacy local all-in-one stack
+compose.remote.yaml      Legacy remote-lab stack
+docker-compose.yml       Legacy single-host Compose file
+writeup/                 Historical setup guides
+context.md/              Historical project notes
+```
+
+## Scope Note
+
+FYP 1 focuses strictly on read-only SSH brute-force investigation over enrolled Linux OpenSSH endpoints. Automated endpoint containment, active SOAR execution, additional attack types, and AI agent protection are outside the current FYP 1 scope and reserved for FYP 2.
