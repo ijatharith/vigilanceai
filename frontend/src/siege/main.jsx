@@ -1,7 +1,10 @@
 import React, {useCallback, useEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
 import {createScene} from "./scene";
+import {actionSound, createSound, draftReady, soundEvents} from "./sound";
 import "./siege.css";
+
+const sound = createSound();
 
 async function api(path, data) {
   const res = await fetch("/api/siege" + path, data === undefined ? {} : {
@@ -81,6 +84,10 @@ function Icon({name, size = 16, className}) {
       return <svg {...props}><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>;
     case "check":
       return <svg {...props}><polyline points="4.5 12.5 9.5 17.5 19.5 6.5"/></svg>;
+    case "sound":
+      return <svg {...props}><polygon points="4 9.5 8 9.5 13 5 13 19 8 14.5 4 14.5 4 9.5"/><path d="M16.2 9a4.2 4.2 0 0 1 0 6"/><path d="M18.8 6.4a8 8 0 0 1 0 11.2"/></svg>;
+    case "mute":
+      return <svg {...props}><polygon points="4 9.5 8 9.5 13 5 13 19 8 14.5 4 14.5 4 9.5"/><line x1="16.5" y1="9.5" x2="21.5" y2="14.5"/><line x1="21.5" y1="9.5" x2="16.5" y2="14.5"/></svg>;
     default:
       return null;
   }
@@ -127,6 +134,8 @@ function App() {
   const [tab, setTab] = useState("Overview");
   const [paused, setPaused] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
   const [theme, setTheme] = useState("night");
+  const [muted, setMutedState] = useState(() => sound.muted());
+  const sessionRef = useRef(null), lastCases = useRef(null), draftWaiting = useRef(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [invite, setInvite] = useState("");
@@ -166,7 +175,9 @@ function App() {
     const id = ++listRequest.current;
     try {
       const [next, health] = await Promise.all([api("/cases"), api("/health")]);
-      if (listRequest.current === id) {setSnapshot(next); setStatus(health.monitor);}
+      if (listRequest.current === id) {setSnapshot(next); setStatus(health.monitor);
+        for (const name of soundEvents(lastCases.current, next.cases || [], sessionRef.current)) sound.play(name);
+        lastCases.current = next.cases || [];}
     } catch(e) {
       if (listRequest.current !== id) return;
       if(e.status === 401) {setSession(null); setSnapshot({endpoints:[],cases:[]}); setRemoved([]); setSelected(null); setView(null);}
@@ -181,6 +192,10 @@ function App() {
       return data;
     } catch(e) {if(token === detailRequest.current) setError(e.message);}
   }, []);
+  useEffect(() => { sessionRef.current = session; lastCases.current = null; }, [session]);
+  useEffect(() => {
+    if (draftReady(draftWaiting.current, selected)) {draftWaiting.current = null; sound.play("chime");}
+  }, [selected]);
   useEffect(() => {
     if(!session) return;
     refresh();
@@ -222,6 +237,8 @@ function App() {
     detailRequest.current++;
     try {
       const result = await api(`/cases/${id}/${action}`, {version:previous,...payload});
+      const effect = actionSound(action, payload); if (effect) sound.play(effect);
+      if (action === "investigate") draftWaiting.current = id;
       if (action === "resolve") {
         setRemoved(list=>[...list,result]); setTimeout(()=>setRemoved(list=>list.filter(c=>c.id!==id)),1400);
         setSnapshot(s=>({...s,cases:s.cases.filter(c=>c.id!==id)}));
@@ -229,7 +246,7 @@ function App() {
       } else if (result.id && selectedId.current===id) {setSelected(result); setEdited(null); setReason("");}
       else if (selectedId.current===id) await loadCase(id);
       await refresh();
-    } catch(e) {setError(e.message); if(e.status===409&&selectedId.current===id) await loadCase(id);}
+    } catch(e) {sound.play("buzz"); setError(e.message); if(e.status===409&&selectedId.current===id) await loadCase(id);}
     finally {setBusy(false);}
   }
   const loadQueue = useCallback(async (targetMode, filters, offset = 0) => {
@@ -303,7 +320,7 @@ function App() {
   async function fixture(scenario) {
     setError("");
     try {const c=await api("/demo",{scenario});await refresh();await openCase(c.id);}
-    catch(e){setError(e.message);}
+    catch(e){sound.play("buzz"); setError(e.message);}
   }
   async function deleteDemoCase(id) {
     setBusy(true); setError("");
@@ -313,7 +330,7 @@ function App() {
       setRemoved(list => list.filter(c => c.id !== id));
       if (selectedId.current === id) closeCase();
       await refresh();
-    } catch (e) { setError(e.message); }
+    } catch (e) { sound.play("buzz"); setError(e.message); }
     finally { setBusy(false); }
   }
   async function clearDemoCases() {
@@ -325,7 +342,7 @@ function App() {
       if (selected?.synthetic) closeCase();
       await refresh();
       if (view === "cases") await loadQueue(mode, queueFilters, 0);
-    } catch (e) { setError(e.message); }
+    } catch (e) { sound.play("buzz"); setError(e.message); }
     finally { setBusy(false); }
   }
   async function login(event) {
@@ -384,6 +401,7 @@ function App() {
         {session.role==="admin"&&<button onClick={team}>Team &amp; setup</button>}
         <button className="icon" aria-label={paused?"Resume motion":"Pause motion"} aria-pressed={paused} onClick={()=>setPaused(!paused)}><Icon name={paused?"play":"pause"} size={16}/></button>
         <button className="icon" aria-label="Change lighting" onClick={()=>setTheme(theme==="night"?"dusk":"night")}><Icon name={theme==="night"?"moon":"sun"} size={16}/></button>
+        <button className="icon" aria-label={muted?"Turn sound on":"Mute sound"} aria-pressed={muted} onClick={()=>{sound.setMuted(!muted); setMutedState(!muted);}}><Icon name={muted?"mute":"sound"} size={16}/></button>
         <button className="icon" aria-label="Reset camera" onClick={()=>scene.current.reset()}><Icon name="reset" size={16}/></button>
         <button onClick={logout} title={session.name+" · "+session.role}>Sign out</button>
       </nav></>}
